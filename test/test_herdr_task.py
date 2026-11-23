@@ -2138,8 +2138,8 @@ class WorkersOwnHelpers(OwnBackgroundWork):
 
 class DoneWorktreesGo(unittest.TestCase):
     """SHEP-161: a Done task whose agent was still open when it finished keeps its worktree only until
-    its agents are gone; leftovers from before go on the next pass. Never with uncommitted work, never
-    a folder a terminal is live in. A throwaway git repo; hc is never run."""
+    its agents are gone; leftovers from before go on the next pass. Never with uncommitted or untracked
+    files, never a folder a terminal is live in; its branch always stays. A throwaway git repo; hc is never run."""
 
     def setUp(self):
         from unittest import mock
@@ -2147,7 +2147,7 @@ class DoneWorktreesGo(unittest.TestCase):
         sys.path.insert(0, BIN)
         import herdr_task.github as github
         import herdr_task.tick as tick
-        self.github, self.tick = github, tick
+        self.github, self.tick, self.mock = github, tick, mock
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root, True)
         self.main, wt = os.path.join(self.root, "repo"), os.path.join(self.root, "wt")
@@ -2207,7 +2207,7 @@ class DoneWorktreesGo(unittest.TestCase):
         self.assertEqual(self.live, [])
         report = self.pass_()                                    # nothing left of it: its worktree goes
         self.assertFalse(os.path.isdir(self.task["worktree"]))
-        self.assertEqual(self.git(self.main, "branch", "--list", "task/1"), "")
+        self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
         self.assertEqual(report["worktrees_removed"], [{"task": "SHEP-1", "path": self.task["worktree"]}])
         self.assertEqual(self.pass_(), {})                       # then never looked at again
 
@@ -2230,6 +2230,29 @@ class DoneWorktreesGo(unittest.TestCase):
         self.later(3600000)  # TIDY_AGAIN_MS
         self.pass_()                                             # clean since: it goes
         self.assertFalse(os.path.isdir(self.task["worktree"]))
+
+    def test_an_untracked_file_keeps_it_and_says_why(self):
+        self.task.update(state="done", done_at=1000, ended_at=2000)
+        with open(os.path.join(self.task["worktree"], "notes.txt"), "w") as f:
+            f.write("x")
+        report = self.pass_()
+        self.assertTrue(os.path.isfile(os.path.join(self.task["worktree"], "notes.txt")))
+        self.assertIn("uncommitted or untracked", self.task["worktree_kept_why"])
+        self.assertEqual(report["worktrees_kept"], [{"task": "SHEP-1", "path": self.task["worktree"],
+                                                     "why": self.task["worktree_kept_why"]}])
+        self.github.finish(self.store, self.task)                # finish() keeps it the same way
+        self.assertTrue(os.path.isdir(self.task["worktree"]))
+
+    def test_clean_goes_by_plain_remove_and_keeps_its_branch(self):
+        real, ran = self.github.git, []
+        spy = lambda cwd, *args: ran.append(args) or real(cwd, *args)
+        with self.mock.patch.object(self.github, "git", spy):
+            self.github.finish(self.store, self.task)
+        self.assertFalse(os.path.isdir(self.task["worktree"]))
+        self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
+        self.assertIn(("worktree", "remove", self.task["worktree"]), ran)
+        self.assertFalse([a for a in ran if "--force" in a or "-D" in a or "--untracked-files=no" in a], ran)
+        self.assertNotIn("worktree_kept_why", self.task)
 
     def test_new_commits_after_the_merge_keep_it(self):
         self.task.update(state="done", done_at=1000, ended_at=2000)
@@ -2471,13 +2494,21 @@ class PiLanes(unittest.TestCase):
         self.assertIn("- Machine: dl360", block)
 
     def test_the_bundle_reads_its_kinds(self):
+        import zipfile
         from herdr_task.base import bundle
         path = os.path.join(self.root, "herdr-task")
         with open(path, "wb") as f:
             f.write(bundle())
-        code = "import sys; sys.path.insert(0, sys.argv[1]); from herdr_task.kinds import kinds; print('pi' in kinds())"
-        p = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True)
-        self.assertEqual(p.stdout.strip(), "True", p.stderr)
+        with zipfile.ZipFile(path) as z:
+            self.assertIn("herdr_task/kinds.json", z.namelist())
+        with open(os.path.join(BIN, "herdr_task", "kinds.json")) as f:
+            want = sorted(k for k in json.load(f) if not k.startswith("_"))
+        # Only the zipapp on the path (-I, run from elsewhere): kinds.json must come from inside it.
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import herdr_task.kinds as k; "
+                "print(json.dumps([k.__file__.startswith(sys.argv[1] + '/'), sorted(k.kinds())]))")
+        p = subprocess.run([sys.executable, "-I", "-c", code, path], capture_output=True, text=True, cwd=self.root)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [True, want])
         p = subprocess.run([sys.executable, path, "--version"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
@@ -3024,13 +3055,13 @@ class MergedOnlyWithOwnWork(unittest.TestCase):
         self.assertEqual(self.tick_once(), ("ready", False))
         self.task["gh_checked"] = 0
         self.assertEqual(self.tick_once(), ("ready", False))
-        # Accept: done, never merged, its worktree and branch cleaned up
+        # Accept: done, never merged, its worktree cleaned up; its branch stays
         self.accept_now()
         self.assertEqual(self.task["state"], "done")
         self.assertFalse(self.task.get("merged"))
         self.assertTrue(self.task["nothing_to_merge"])
         self.assertFalse(os.path.isdir(self.task["worktree"]))
-        self.assertEqual(self.git(self.main, "branch", "--list", "task/1"), "")
+        self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
 
     def test_ready_with_no_commits_keeps_a_live_agents_worktree(self):
         self.github([])

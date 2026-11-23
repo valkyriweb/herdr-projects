@@ -3,8 +3,8 @@ lib/kinds.json that bin/sync-shared keeps (the mods, service and web app read th
 
 import json
 import os
-import pkgutil
 import re
+from importlib.resources import files
 
 from .base import HOME
 
@@ -15,8 +15,9 @@ def kinds():
     """{key: kind} from kinds.json, read once. Keys starting with "_" are the file's notes."""
     global _TABLE
     if _TABLE is None:
-        # pkgutil: the copy on another machine runs from a zipapp, where kinds.json has no path.
-        _TABLE = {k: v for k, v in json.loads(pkgutil.get_data(__package__, "kinds.json")).items() if not k.startswith("_")}
+        # From the package, not a path: the copy on another machine runs from a zipapp. Read here, not at
+        # import: Python 3.9's zipimport sets __package__ only once the module has loaded.
+        _TABLE = {k: v for k, v in json.loads(files(__package__).joinpath("kinds.json").read_bytes()).items() if not k.startswith("_")}
     return _TABLE
 
 

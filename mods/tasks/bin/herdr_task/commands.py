@@ -1069,7 +1069,7 @@ def local_merge_msg(s, t):
             f"1. In {wt}: commit any remaining work, then rebase {br} onto {base} (git rebase {base}) and resolve conflicts.\n"
             f"2. Run the project's checks (tests, build, lint) and fix what fails.\n"
             f"3. Merge into {base}: git -C {q(main)} merge --ff-only {br} when {main} has {base} checked out, else git -C {q(main)} fetch . {br}:{base}. If {main} has uncommitted changes in the way, or another worktree has {base} checked out, stop and tell the person; don't stash or reset their work.\n"
-            f"4. Clean up: git -C {q(main)} worktree remove {q(wt)} && git -C {q(main)} branch -d {br}\n"
+            f"4. Clean up: git -C {q(main)} worktree remove {q(wt)} (keep the branch {br})\n"
             f"5. Run: herdr-task done {s.ref(t)} --folder {q(main)}")
 
 
