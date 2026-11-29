@@ -452,9 +452,9 @@ export AGENT_BROWSER_STREAM_QUALITY="${AGENT_BROWSER_STREAM_QUALITY:-40}"
 
 # Chrome enforces the profile lock. Serialize launch/configuration too: agent-browser removes
 # DevToolsActivePort before launching, so a competing launch must never reach agent-browser.
-# Track the session against the current Chrome lock, not the last task to request the profile.
+# Claim the profile before starting Chrome. A pending claim survives a caller timeout.
 exec python3 -c '
-import fcntl, json, os, signal, socket, subprocess, sys
+import fcntl, json, os, socket, subprocess, sys
 from pathlib import Path
 
 profile, binary, session, verb, *args = sys.argv[1:]
@@ -486,20 +486,31 @@ identity = [session, os.environ.get("AGENT_BROWSER_NAMESPACE", ""),
 
 def owns_profile(current):
     try:
-        return json.loads(owner.read_text()) == [current, *identity]
+        claim = json.loads(owner.read_text())
+        return claim in ([current, *identity], [None, *identity])
     except (FileNotFoundError, ValueError):
         return False
 
+def claim_profile(current):
+    pending = owner.with_suffix(".new")
+    pending.write_text(json.dumps([current, *identity]))
+    pending.replace(owner)
+
+def refuse_other_owner():
+    current = chrome_lock()
+    if current and not owns_profile(current):
+        fail("the shared Chrome profile is busy. Close the other task browser, then retry.")
+    return current
+
 try:
+    closing = verb in ("close", "quit", "exit")
+    if not closing:
+        refuse_other_owner()
     profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (profile.parent / ".command-lock").open("a") as lock:
-        closing = verb in ("close", "quit", "exit")
-        signal.signal(signal.SIGALRM, lambda *_: fail("a task browser command is still running. Retry when it finishes."))
-        signal.alarm(5)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        finally:
-            signal.alarm(0)
+        # Even a read command can cold-start Chrome through agent-browser. Let commands queue
+        # instead of timing them out behind another command from the same task.
+        fcntl.flock(lock, fcntl.LOCK_EX)
         if closing:
             if "--all" in args:
                 fail("close only this task’s browser; omit --all.")
@@ -508,14 +519,16 @@ try:
                 if key.startswith("AGENT_BROWSER_") and key not in ("AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_NAMESPACE"):
                     del os.environ[key]
         else:
-            current = chrome_lock()
-            if current and not owns_profile(current):
-                fail("the shared Chrome profile is busy. Close the other task browser, then retry.")
+            refuse_other_owner()
             profile.mkdir(mode=0o700, exist_ok=True)
+            claim_profile(None)
             command += ["--profile", str(profile)]
         status = subprocess.call(command + args)
-        if not closing and (current := chrome_lock()):
-            owner.write_text(json.dumps([current, *identity]))
+        if not closing:
+            if current := chrome_lock():
+                claim_profile(current)
+            else:
+                owner.unlink(missing_ok=True)
         sys.exit(status)
 except OSError as e:
     fail(f"cannot use the shared Chrome profile: {e}")
