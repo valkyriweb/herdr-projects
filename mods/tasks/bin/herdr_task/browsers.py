@@ -1,11 +1,11 @@
 """Tasks' browsers (HERD-57): each task has one agent-browser session, driven through herdr-browser
 (~/.config/herdr-app/bin), on the machine where the task runs. Its files are in ~/.local/state/shepherdr/browser:
-the profile folder <name> (sign-ins), <name>.task (its herdr.task key), <name>.used (the agent's or
+<name>.task (its herdr.task key), <name>.used (the agent's or
 the person's last use), <name>.you (the person drives it), <name>.view (the panel's live viewer,
 bin/herdr-browser-view, is wanted: it ends by itself once this goes stale). A tick (browser_pass) closes:
-- a Done or removed task's browser, and forgets its sign-ins (the profile goes);
+- a Done or removed task's browser, removing its markers and any legacy per-task profile;
 - one idle longer than the machine's browser_idle_close minutes (Settings > Machines; 10 when not
-  set; 0 or "off": never), sign-ins kept. The agent's next command opens it again."""
+  set; 0 or "off": never). The agent's next command opens it again. Both keep the shared profile."""
 
 import hashlib
 import json
@@ -40,7 +40,7 @@ def browser_line():
     bp = browser_path()
     if not bp:
         return ""
-    return (f" Your task has its own browser (agent-browser, kept for this task with its sign-ins; the person can watch it "
+    return (f" Your task has its own browser session (agent-browser, sign-ins shared across tasks; the person can watch it "
             f"in Herdr): run `{bp} <agent-browser command>`, e.g. `{bp} open http://localhost:3000`, `{bp} snapshot -i`, "
             f"`{bp} screenshot`; never pass --session or --profile, and its commands run without asking.")
 
@@ -78,9 +78,10 @@ def _age_ms(path):
 
 def _close(bp, key):
     try:
-        subprocess.run([bp, "--own", "--task", key, "close"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        return subprocess.run([bp, "--own", "--task", key, "close"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=30).returncode == 0
     except (OSError, subprocess.SubprocessError):
-        pass
+        return False
 
 
 def _agent_browser(bp):
@@ -107,7 +108,7 @@ def _live_sessions(bp):
 
 
 def browser_pass(report):
-    """Closes Done/removed tasks' browsers (forgetting sign-ins) and idle ones (keeping them)."""
+    """Closes Done/removed tasks' browsers and idle ones, without deleting sign-ins."""
     try:
         names = sorted(f[:-5] for f in os.listdir(ROOT) if f.endswith(".task") and not f.startswith("."))
     except OSError:
@@ -126,14 +127,15 @@ def browser_pass(report):
         if not found:
             continue
         if t is None or t.get("state") == "done":
-            _close(bp, key)
-            shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)
+            if not _close(bp, key):
+                continue
+            shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)  # legacy per-task profiles only
             for ext in (".used", ".you", ".view", ".new", ".session", ".task"):
                 try:
                     os.remove(os.path.join(ROOT, name + ext))
                 except OSError:
                     pass
-            report.setdefault("browsers_forgotten", []).append(key)
+            report.setdefault("browsers_closed", []).append(key)
             continue
         if idle is None:
             continue
@@ -145,6 +147,5 @@ def browser_pass(report):
         if you is not None and you < YOU_FRESH_S * 1000:
             continue
         used = _age_ms(os.path.join(ROOT, name + ".used"))
-        if used is None or used >= idle:
-            _close(bp, key)
+        if (used is None or used >= idle) and _close(bp, key):
             report.setdefault("browsers_closed", []).append(key)

@@ -82,6 +82,13 @@ herdr-browser --status     # what's here, as JSON (doctor's line comes from it)
 A failed try isn't repeated by every command: the next automatic one waits 10 minutes (`--install` tries at once).
 A scratch `--root` install downloads nothing (`SHEPHERDR_AGENT_BROWSER=1` asks it to, into that root).
 
+Task browsers reuse one local Chrome profile: `~/Library/Application Support/herdr-browser/profile` on macOS,
+and `~/.local/share/herdr-browser/profile` on Linux. Old per-task profiles are not imported. To sign in, open a
+trusted task's Browser pane, choose **Open in a window**, and sign in yourself. Use the profile only with trusted
+agents and tasks: they share its sign-ins. Only one task can use it at a time. To switch tasks, close the first
+browser (`herdr-browser --task '<task-key>' close`) and open the next. Closing a task's browser clears its tabs
+without deleting the profile.
+
 ## Without the Herdr window
 
 herdr-core and the web app alone: no Herdr app, its spaces are the service's own ([Web](web.md)). Install herdr-core

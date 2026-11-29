@@ -234,13 +234,17 @@ function setState(st, why = "") {
 // ---- agent-browser: is it open, its stream ----
 
 let streamWs = null;
+let openError = "";
 async function check() {
   for (;;) {
     if (S.state !== "live" && S.state !== "opening") {
       const l = await ab("session", "list", "--json");
       const sessions = json(l.stdout)?.data?.sessions;
       if (l.code !== 0 || !Array.isArray(sessions)) setState("error", (l.stderr || l.stdout).trim() || "agent-browser didn't answer.");
-      else if (!sessions.includes(session)) setState("closed");
+      else if (!sessions.includes(session)) {
+        if (openError) setState("error", openError);
+        else setState("closed");
+      }
       else await connect();
     }
     await sleep(S.state === "live" ? 3000 : 4000);
@@ -248,7 +252,9 @@ async function check() {
 }
 
 async function connect() {
-  let st = json((await ab("stream", "status", "--json")).stdout)?.data;
+  const status = await ab("stream", "status", "--json");
+  if (status.code !== 0) { setState("error", (status.stderr || status.stdout).trim() || "The browser's stream isn't on."); return; }
+  let st = json(status.stdout)?.data;
   if (st && !st.enabled) { await ab("stream", "enable"); st = json((await ab("stream", "status", "--json")).stdout)?.data; }
   const port = Number(st?.port);
   const cdpUrl = (await ab("get", "cdp-url")).stdout.trim();
@@ -257,7 +263,7 @@ async function connect() {
     // Pacing by ack, never acked: the stream sends no pictures of its own here, only the rest.
     const ws = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=1`);
     streamWs = ws;
-    ws.onopen = () => { setState("live"); cdp.open(cdpUrl); resolve(); };
+    ws.onopen = () => { openError = ""; setState("live"); cdp.open(cdpUrl); resolve(); };
     ws.onerror = () => resolve();
     ws.onclose = () => {
       if (streamWs !== ws) return;
@@ -364,7 +370,8 @@ async function openBrowser(headed) {
   if (!wasLive) setState("opening");
   // Headed: the same session and profile relaunched with its window shown, on the page it was on.
   const r = await ab(...(headed ? ["--headed"] : []), "open", S.url || "about:blank");
-  if (r.code !== 0) setState("error", (r.stderr || r.stdout).trim() || "The browser didn't start.");
+  openError = r.code !== 0 ? (r.stderr || r.stdout).trim() || "The browser didn't start." : "";
+  if (openError) setState("error", openError);
   else if (!wasLive) setState("checking");
 }
 

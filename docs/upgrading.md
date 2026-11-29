@@ -23,7 +23,7 @@ it there) moves Shepherdr's data out of `~/.herdr` into its own folders ([Instal
 lives), once per machine. It says so in one line; there is nothing to do. `shepherdr doctor` and `shepherdr where`
 say where everything is.
 
-- **What moves:** tasks, artifacts, settings, the secrets vault and its mark, task browsers (their sign-ins with them),
+- **What moves:** tasks, artifacts, settings, the secrets vault and its mark, legacy task browser data,
   the web service's files, the tools stamp, cli-check and machine-hold. On the same disk each is one rename, so nothing
   is copied. On another disk (`XDG_*` or `SHEPHERDR_HOME` there), a file (settings, the vault) is copied, checked and
   swapped, the old copy kept as `<old>.pre-layout2`; a folder (tasks, artifacts, browsers) stays where it is and the

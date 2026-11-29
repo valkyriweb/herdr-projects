@@ -675,17 +675,19 @@ class OneTable(unittest.TestCase):
             with mock.patch.object(L, "migrate", side_effect=AssertionError("moved")):
                 self.assertIsNone(L.ensure())
 
-    def test_browser_keeps_a_running_profiles_path(self):
+    def test_browser_profile_is_shared_and_stays_outside_migrated_state(self):
         home = tempfile.mkdtemp(prefix="shep-browser-")
         self.addCleanup(shutil.rmtree, home, True)
         write(os.path.join(home, ".herdr", "browser", "dev-shop-2", "Default", "Cookies"), "signed in")
+        name = lambda task: json.loads(subprocess.check_output(["sh", os.path.join(ROOT, "bin", "herdr-browser"), "--task", task, "--name"],
+                                                               env={"HOME": home, "PATH": os.environ["PATH"]}, text=True))
+        local = "Library/Application Support" if sys.platform == "darwin" else ".local/share"
+        profile = os.path.join(home, local, "herdr-browser", "profile")
+        self.assertEqual(name("dev-shop#2")["profile"], profile)
         L.migrate(home=home, env={}, mac=False)
-        name = lambda task: json.loads(subprocess.run(["sh", os.path.join(ROOT, "bin", "herdr-browser"), "--task", task, "--name"],
-                                                     env={"HOME": home, "PATH": os.environ["PATH"]}, capture_output=True, text=True).stdout)
-        # the browser started before the move: the same path agent-browser knows it by (a link to the same folder)
-        self.assertEqual(name("dev-shop#2")["profile"], os.path.join(home, ".herdr", "browser", "dev-shop-2"))
-        # a new task's browser: the new place
-        self.assertEqual(name("dev-shop#3")["profile"], os.path.join(home, ".local", "state", "shepherdr", "browser", "dev-shop-3"))
+        self.assertEqual(name("dev-shop#2")["profile"], profile)
+        self.assertEqual(name("dev-shop#3")["profile"], profile)
+        self.assertFalse(os.path.exists(profile), "--name must not create the profile")
 
 
 class BrowserSessionNames(unittest.TestCase):
@@ -724,7 +726,7 @@ class BrowserSessionNames(unittest.TestCase):
         self.assertRegex(s, r"^herdr-[A-Za-z0-9_-]+-[0-9a-f]{8}$")
         self.assertTrue(s.startswith("herdr-g-folder-name-demo-1-"), s)
         self.assertEqual(s, self.session(self.LONG))  # the same every call
-        name = json.loads(self.run_it(self.LONG, "--name").stdout)["profile"].rsplit("/", 1)[1]
+        name = self.LONG.replace("#", "-")
         self.assertEqual(session_of(self.LONG, name), s)  # the tick looks for the same one
 
     def test_two_tasks_with_the_same_tail_differ(self):
@@ -744,10 +746,11 @@ class BrowserSessionNames(unittest.TestCase):
         s = self.session(task)
         self.run_it(task, "open", "about:blank")
         self.run_it(task, "snapshot")
+        profile = json.loads(self.run_it(task, "--name").stdout)["profile"]
         self.assertEqual(self.calls(), [
             "--session herdr-home-someone-dev-a-rather-long-repo-12 close",
-            "--session %s --profile %s open about:blank" % (s, os.path.join(self.home, ".herdr", "browser", task.replace("#", "-"))),
-            "--session %s --profile %s snapshot" % (s, os.path.join(self.home, ".herdr", "browser", task.replace("#", "-"))),
+            f"--session {s} --profile {profile} open about:blank",
+            f"--session {s} --profile {profile} snapshot",
         ])
 
     def test_a_name_too_long_to_have_run_isnt_closed(self):
