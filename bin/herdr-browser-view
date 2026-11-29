@@ -240,7 +240,7 @@ async function check() {
       const l = await ab("session", "list", "--json");
       const sessions = json(l.stdout)?.data?.sessions;
       if (l.code !== 0 || !Array.isArray(sessions)) setState("error", (l.stderr || l.stdout).trim() || "agent-browser didn't answer.");
-      else if (!sessions.includes(session)) setState("closed");
+      else if (!sessions.includes(session)) { if (S.state !== "error") setState("closed"); }
       else await connect();
     }
     await sleep(S.state === "live" ? 3000 : 4000);
@@ -248,7 +248,9 @@ async function check() {
 }
 
 async function connect() {
-  let st = json((await ab("stream", "status", "--json")).stdout)?.data;
+  const status = await ab("stream", "status", "--json");
+  if (status.code !== 0) { setState("error", (status.stderr || status.stdout).trim() || "The browser's stream isn't on."); return; }
+  let st = json(status.stdout)?.data;
   if (st && !st.enabled) { await ab("stream", "enable"); st = json((await ab("stream", "status", "--json")).stdout)?.data; }
   const port = Number(st?.port);
   const cdpUrl = (await ab("get", "cdp-url")).stdout.trim();
