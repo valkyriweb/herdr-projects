@@ -454,7 +454,7 @@ export AGENT_BROWSER_STREAM_QUALITY="${AGENT_BROWSER_STREAM_QUALITY:-40}"
 # DevToolsActivePort before launching, so a competing launch must never reach agent-browser.
 # Track the session against the current Chrome lock, not the last task to request the profile.
 exec python3 -c '
-import fcntl, json, os, socket, subprocess, sys
+import fcntl, json, os, signal, socket, subprocess, sys
 from pathlib import Path
 
 profile, binary, session, verb, *args = sys.argv[1:]
@@ -494,10 +494,12 @@ try:
     profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (profile.parent / ".command-lock").open("a") as lock:
         closing = verb in ("close", "quit", "exit")
+        signal.signal(signal.SIGALRM, lambda *_: fail("a task browser command is still running. Retry when it finishes."))
+        signal.alarm(5)
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if closing else fcntl.LOCK_NB))
-        except BlockingIOError:
-            fail("a task browser command is running. Retry when it finishes.")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        finally:
+            signal.alarm(0)
         if closing:
             if "--all" in args:
                 fail("close only this task’s browser; omit --all.")

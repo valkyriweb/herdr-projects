@@ -91,7 +91,7 @@ class BrowserArgs(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX)
             busy = self.run_it("open", "about:blank")
             self.assertEqual(busy.returncode, 5)
-            self.assertIn("task browser command is running", busy.stderr)
+            self.assertIn("task browser command is still running", busy.stderr)
             self.assertFalse(os.path.exists(self.log))
             self.assertEqual(self.run_it("session", "list", "--json").returncode, 0)
 

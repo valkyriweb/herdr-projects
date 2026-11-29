@@ -3,7 +3,7 @@
 <name>.task (its herdr.task key), <name>.used (the agent's or
 the person's last use), <name>.you (the person drives it), <name>.view (the panel's live viewer,
 bin/herdr-browser-view, is wanted: it ends by itself once this goes stale). A tick (browser_pass) closes:
-- a Done or removed task's browser, removing the task's markers;
+- a Done or removed task's browser, removing its markers and any legacy per-task profile;
 - one idle longer than the machine's browser_idle_close minutes (Settings > Machines; 10 when not
   set; 0 or "off": never). The agent's next command opens it again. Both keep the shared profile."""
 
@@ -129,6 +129,7 @@ def browser_pass(report):
         if t is None or t.get("state") == "done":
             if not _close(bp, key):
                 continue
+            shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)  # legacy per-task profiles only
             for ext in (".used", ".you", ".view", ".new", ".session", ".task"):
                 try:
                     os.remove(os.path.join(ROOT, name + ext))
