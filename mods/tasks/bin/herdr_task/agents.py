@@ -140,7 +140,7 @@ def task_status(task, live):
     # What Herdr found that stops it (failing checks, a conflict): Needs you, unless its agent is
     # already on it (on_it()); then it is Working, with its agent's own status line.
     if task.get("attention") and not on_it(task, live):
-        return "needs", "attention", task["attention"]
+        return "needs", "attention", f"{SUSPENDED} · {task['attention']}" if task.get("suspended") and not live else task["attention"]
     # Cut off by its provider (retry_pass): still Working while Herdr waits to tell it to carry
     # on; Needs you once the tries are used up, or at once for what waiting can't fix.
     r = task.get("retry") if st == "running" else None
@@ -191,10 +191,20 @@ def task_status(task, live):
     # its last sentence); its process gone, the agent stopped.
     if live:
         return "needs", "reply", REASONS["reply"]
+    # Ended while it waited on the person (SHEP-9, suspend.py): still theirs to answer, its session kept.
+    if task.get("suspended"):
+        return "needs", "reply", suspended_why(task)
     return "needs", "stopped", STOPPED
 
 
 STOPPED = "Agent stopped"
+SUSPENDED = "Suspended"
+
+
+def suspended_why(task):
+    """As core/tasks.js suspendedWhy()."""
+    why = (task.get("suspended") or {}).get("why")
+    return f"{SUSPENDED} · {why}" if why else SUSPENDED
 OUT_OF_ROUNDS = "Out of review rounds"
 
 

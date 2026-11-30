@@ -19,7 +19,7 @@ import { LOCAL_MACHINE } from "./coordinator.js";
 import { TEXT, button, link, toggleSwitch } from "./ui.js";
 import { dirsReady } from "./dirs.js";
 // The rows' words, a machine block's and Home Assistant's lines: core/settings.js, shared with the web app.
-import { MACHINES, OLD_NAMES, SECTIONS, SET_FOR_MACHINE, RESET, SAME_AS_ALL_MACHINES, machinesOwn, homeAbout, machineLabel } from "./core/settings.js";
+import { MACHINES, OLD_NAMES, SECTIONS, SET_FOR_MACHINE, RESET, SAME_AS_ALL_MACHINES, SUSPEND_AFTER, SUSPEND_HOURS, hoursWord, machinesOwn, homeAbout, machineLabel } from "./core/settings.js";
 
 const pct = (v) => (v == null ? "Off" : `${v}%`);
 const words = (field) => MACHINES.limits.find((l) => l.field === field);
@@ -29,8 +29,8 @@ const LIMITS = [
   { ...words("start_disk"), step: 5, lo: 10, hi: 100, fmt: pct },
 ];
 const CAPS = [0, 1, 2, 4, 8, 16, 32];
-const OPTION_DEFAULTS = { low_priority: true, worker_memory: 0 };
-const FIELDS = [...LIMITS.map((l) => l.field), "low_priority", "worker_memory"];
+const OPTION_DEFAULTS = { low_priority: true, worker_memory: 0, suspend_after: SUSPEND_AFTER };
+const FIELDS = [...LIMITS.map((l) => l.field), "low_priority", "worker_memory", "suspend_after"];
 
 const toMachine = (key) => (key === LOCAL_MACHINE ? null : key); // machines.js: null is this computer
 const label = machineLabel;
@@ -124,11 +124,18 @@ function limitRows(view, t, key) {
   const low = valueOf("low_priority") !== false;
   const cap = Number(valueOf("worker_memory")) || 0;
   const capStep = (d) => (_e, cx) => put("worker_memory", CAPS[Math.max(0, Math.min(CAPS.length - 1, CAPS.findIndex((c) => c >= cap) + d))], cx);
+  const hours = Number(valueOf("suspend_after") ?? SUSPEND_AFTER) || 0;
+  const hourStep = (d) => (_e, cx) => {
+    const at = SUSPEND_HOURS.findIndex((h) => h >= hours);
+    put("suspend_after", SUSPEND_HOURS[Math.max(0, Math.min(SUSPEND_HOURS.length - 1, (at < 0 ? SUSPEND_HOURS.length - 1 : at) + d))], cx);
+  };
   rows.push(
     view.row(t, MACHINES.low.title, MACHINES.low.about,
       toggleSwitch(`ml-${id("low")}`, low, (next, _e, cx) => put("low_priority", next, cx)), null, null, line("low_priority")),
     view.row(t, MACHINES.cap.title, MACHINES.cap.about,
-      view.stepper(t, `ml-${id("cap")}`, cap ? `${cap} GB` : "Off", capStep(-1), capStep(1)), null, null, line("worker_memory")));
+      view.stepper(t, `ml-${id("cap")}`, cap ? `${cap} GB` : "Off", capStep(-1), capStep(1)), null, null, line("worker_memory")),
+    view.row(t, MACHINES.suspend.title, MACHINES.suspend.about,
+      view.stepper(t, `ml-${id("suspend")}`, hoursWord(hours), hourStep(-1), hourStep(1)), null, null, line("suspend_after")));
   return rows;
 }
 

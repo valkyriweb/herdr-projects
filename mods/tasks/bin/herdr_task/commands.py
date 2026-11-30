@@ -267,6 +267,14 @@ def cmd_show(args):
 
 def begin(s, t, argv, space, parent=None):
     """Starts the task's first agent. Returns its record."""
+    # A suspended task (SHEP-9) started, now or from its queue: its own session back, not its brief from scratch.
+    # Its queue is left as it was until the agent is up: a failed launch is tried again by the next tick.
+    if t.get("suspended"):
+        a = start_again(s, t, space, parent=parent, nudge=SUSPENDED_NUDGE)[0]
+        t["state"] = "running"
+        for k in ("queue", "queued_at", "attention", "held", "scheduled_for"):
+            t.pop(k, None)
+        return a
     t["state"], t["started"] = "running", now()
     # Its brief teaches `reviewed`: ready waits for a review of its final commit (review_refusal).
     t["review_gate"] = True
@@ -995,6 +1003,9 @@ def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None
 # it sat idle until someone wrote to it.
 RESUME_NUDGE = ("Shepherdr resumed your session because your agent had stopped. Carry on where you left off: check "
                 "what is already done with `herdr-task show`, then keep going with the task.")
+# SHEP-9: a suspended session resumed without the person's answer (the Resume button): they are back.
+SUSPENDED_NUDGE = ("Shepherdr ended your agent while you waited on the person, and has resumed your session now that they "
+                   "are back. If what you asked them still stands, ask it again in one line; else carry on with the task.")
 
 
 def cmd_resume(args):
@@ -1010,7 +1021,8 @@ def cmd_resume(args):
             t["state"] = "running"
         gone = [k["address"] for k in live_agents(s.key(t))]  # its agents' terminals, none running an agent
         back_to_work(s, t, "resumed")
-        a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=RESUME_NUDGE)
+        message = getattr(args, "message", None) or (SUSPENDED_NUDGE if t.get("suspended") else RESUME_NUDGE)
+        a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=message)
         # #1022: the old agent's terminal, its plain shell left (with the status it last reported when
         # it died mid-turn), kept counting as the task's agent: it goes, as switch ends the one it replaces.
         for address in gone:

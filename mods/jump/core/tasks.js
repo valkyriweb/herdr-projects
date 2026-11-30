@@ -119,6 +119,12 @@ export function retryLine(r, now = Date.now()) {
 // news and alerts) only once the person's Accept is what's left. Not while its pull request's checks still run or
 // GitHub works out whether it can merge (task.pr.wait, kept by herdr-task's tick), nor while it merges by itself:
 // then it is Working, with what it waits for in a few words. Null when it's the person's.
+// A suspended task's reason (SHEP-9): "Suspended · " and what it asked, as herdr-task's suspended_why().
+export function suspendedWhy(task) {
+  const why = task.suspended?.why;
+  return why ? `Suspended · ${why}` : "Suspended";
+}
+
 export function readyWait(task, live = []) {
   if (task.merge_requested && live.length) return "Merging";
   if (task.merge_queued && task.pr) return "In GitHub's merge queue";
@@ -153,7 +159,7 @@ export function place(list, task, { live = [], helpers = [], loaded = true, now 
   // Something Herdr found that only the person can sort out: failing checks, a conflict; while its agent is on it
   // (onIt()), Working with its agent's own line.
   const fixing = task.attention && onIt(task, live, now);
-  if (task.attention && !fixing) need("attention", task.attention);
+  if (task.attention && !fixing) need("attention", task.suspended && !live.length ? `Suspended · ${task.attention}` : task.attention);
   else if (retry?.over) need("provider", retry.reason);
   else if (retry) { section = "working"; why = retryLine(retry, now); }
   // Why it waits: herdr-task's words (its agent's own status line, its question or last words),
@@ -195,6 +201,8 @@ export function place(list, task, { live = [], helpers = [], loaded = true, now 
   // Quiet without saying ready (herdr-task ready): alive, it ended its turn (on what: task.waits);
   // its process gone, the agent stopped.
   else if (live.length) need("reply", task.waits ?? REASONS.reply);
+  // Ended while it waited on the person (SHEP-9, herdr-task's suspend.py): still theirs to answer, its session kept.
+  else if (task.suspended) need("reply", suspendedWhy(task));
   else need("stopped", REASONS.stopped);
   return { list, task, live, status, section, needs, why, ...(settles ? { settles } : {}) };
 }

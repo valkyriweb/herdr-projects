@@ -46,8 +46,8 @@ const LIMITS = MACHINES.limits.map((l: any) => ({ ...l, label: l.title, ...LIMIT
 // a stepper's choices in words, low to high (the window's − and + step through them)
 const range = (lo: number, hi: number, by: number, word: (n: number) => string) => Array.from({ length: Math.floor((hi - lo) / by) + 1 }, (_, i) => word(lo + i * by));
 const CAPS = [0, 1, 2, 4, 8, 16, 32];
-const FIELDS = ["start_memory", "start_load", "start_disk", "low_priority", "worker_memory"];
-const MACHINE_DEFAULTS: Record<string, unknown> = { ...HOLD, low_priority: true, worker_memory: 0 };
+const FIELDS = ["start_memory", "start_load", "start_disk", "low_priority", "worker_memory", "suspend_after"];
+const MACHINE_DEFAULTS: Record<string, unknown> = { ...HOLD, low_priority: true, worker_memory: 0, suspend_after: C.SUSPEND_AFTER };
 const ON = (v: unknown) => (v ? "on" : "off");
 
 // the window's push to other machines (mods/shepherdr-settings): each gets Everywhere, its machine's and its spaces'
@@ -334,6 +334,8 @@ export class Settings {
     const gb = (v: any) => (Number(v) ? `${Number(v)} GB` : "Off");
     rows.push({ label: MACHINES.cap.title, key: `machine.worker_memory${at}`, value: gb(val("worker_memory")), steps: CAPS.map(gb),
       hint: MACHINES.cap.about, group, ...hidden, ...from("worker_memory", gb) });
+    rows.push({ label: MACHINES.suspend.title, key: `machine.suspend_after${at}`, value: C.hoursWord(val("suspend_after")), steps: C.SUSPEND_HOURS.map(C.hoursWord),
+      hint: MACHINES.suspend.about, group, ...hidden, ...from("suspend_after", C.hoursWord) });
     if (m && !ownLimits) rows.push({ label: MACHINES.own.title, key: "", value: "", hint: MACHINES.own.about, reveals: `limits@${m}`, group } as SettingRow);
     // what a machine set for all its spaces before (the old machine scope): it still applies there, until Reset
     const old = m ? Object.entries(layer).filter(([k]) => !["machine", "home"].includes(k))
@@ -414,6 +416,7 @@ export class Settings {
         else if (l) v = /^off$/i.test(word) || word === "" ? null : Math.max(l.min, Math.min(l.max, Number.parseFloat(word))) / l.scale;
         else if (field === "low_priority") v = word === "on";
         else if (field === "worker_memory") { const n = word === "Off" ? 0 : parseInt(word, 10); v = CAPS.includes(n) ? n : NaN; }
+        else if (field === "suspend_after") { const n = word === "Off" ? 0 : parseInt(word, 10); v = C.SUSPEND_HOURS.includes(n) ? n : NaN; }
         else throw new Error("That setting can't be changed here.");
         if (typeof v === "number" && !Number.isFinite(v)) throw new Error("Not one of its choices.");
         const m = { ...(layer.machine ?? {}) };
