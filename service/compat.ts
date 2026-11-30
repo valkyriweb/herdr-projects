@@ -205,7 +205,7 @@ export class Compat {
   /** chat key -> terminal address, from the last build */
   private chats = new Map<string, string>();
   /** task id -> where herdr-task finds it */
-  private tasks = new Map<string, { ref: string; folder: string; machine: string | null; key: string; pin: string; where: Where }>();
+  private tasks = new Map<string, { ref: string; folder: string; machine: string | null; key: string; pin: string; where: Where; suspended: boolean }>();
 
   taskOf(id: string) { return this.tasks.get(id) ?? null; }
 
