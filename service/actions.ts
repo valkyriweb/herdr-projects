@@ -192,7 +192,7 @@ async function wakeWith(b: any) {
   if (Array.isArray(b.attachments) && b.attachments.length) throw new Error("Its agent was suspended: send the words first, the files once it is back.");
   const { ref, folder, machine } = taskOf(b.wake);
   const body = messageBody({ text, quote: typeof b.quote === "string" ? b.quote.slice(0, 2000) : null, tags: typeof b.tags === "string" ? b.tags : "" });
-  const r = await task(["resume", ref, "--message", body], folder, machine);
+  const r = await task(["resume", ref, `--message=${body}`], folder, machine);
   let out: any = null;
   try { out = JSON.parse(r.stdout); } catch {}
   if (r.code !== 0 || out?.error || !out?.terminal) throw new Error(out?.error || r.stderr.trim().split("\n").pop() || "Its agent didn't start.");
@@ -221,6 +221,8 @@ async function knownAgents(hub: Hub, compat: Compat, machine: string | null): Pr
 }
 
 export async function act(hub: Hub, b: any, compat: Compat): Promise<unknown> {
+  // where a send to a suspended worker goes (SHEP-9): worked out here, never taken from the page
+  let wake: { ref: string; folder: string; machine: string | null } | null = null;
   // 2.1's screen names a chat by its key (compat.ts): its terminal here.
   const chat = (key: unknown) => {
     const a = typeof key === "string" ? compat.addrOf(key) : null;
@@ -618,8 +620,8 @@ export async function act(hub: Hub, b: any, compat: Compat): Promise<unknown> {
     const tags = mentionedIn(String(b.text ?? ""), compat.tasksFor(b.chat)).map((x: any) => taskTag(x, x.ref ?? `#${x.id}`)).join("");
     // a suspended task's worker (SHEP-9): its terminal is gone, so what is written resumes its session with those words
     const sus = b.chat.endsWith("/worker") ? compat.taskOf(b.chat.split("/")[0]) : null;
-    const wake = sus?.suspended && hub.terminals.get(a)?.state !== "live" ? { ref: sus.ref, folder: sus.folder, machine: sus.machine } : null;
-    b = { ...b, addr: a, quote: quoted, tags, ...(wake ? { wake } : {}) };
+    wake = sus?.suspended && hub.terminals.get(a)?.state !== "live" ? { ref: sus.ref, folder: sus.folder, machine: sus.machine } : null;
+    b = { ...b, addr: a, quote: quoted, tags };
   }
   else if ((b?.type === "stop" || b?.type === "steer") && typeof b.chat === "string") b = { ...b, addr: chat(b.chat) };
   else if (b?.type === "stop-job" && typeof b.chat === "string" && typeof b.job === "string") {
@@ -660,11 +662,10 @@ export async function act(hub: Hub, b: any, compat: Compat): Promise<unknown> {
   }
   switch (b?.type) {
     case "send": {
-      if (b.wake) return wakeWith(b);
       // one page's send asked again (its answer lost on the way, a reload, Retry): the same one, never twice
       const cid = typeof b.cid === "string" && b.cid ? b.cid.slice(0, 80) : null;
-      if (!cid) return sendNow(hub, b, compat);
-      return once(cid, (again) => sendNow(hub, b, compat, again));
+      const go = (again: boolean) => (wake ? wakeWith({ ...b, wake }) : sendNow(hub, b, compat, again));
+      return cid ? once(cid, go) : go(false);
     }
     case "steer": {
       // Send now on a message in Claude Code's own queue (#662): its Ctrl+Enter, only while its screen offers it

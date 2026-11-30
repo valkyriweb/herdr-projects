@@ -7098,6 +7098,33 @@ class Suspend(unittest.TestCase):
         self.assertNotIn("suspended", self.task(1))
         self.assertEqual(self.hc, [])
 
+    def test_the_wait_counts_from_its_problem_and_its_last_turn_and_only_its_own_processes_are_signalled(self):
+        every = self.start_agent()
+        # Idle for hours on its checks, which failed an hour ago: it has needed the person for an hour only.
+        with self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
+            s.find(1).update(state="ready", attention="Checks failing", attention_at=self.now - 3600000)
+            s.dirty = True
+        self.assertEqual(self.sweep()[0], [])
+        with self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
+            s.find(1).update(state="running", attention=None, attention_at=None)
+            s.dirty = True
+        # A short turn taken while the pass looked up its session, ending on a new question: the fresh read says so.
+        recent = lambda verb, address: {**self.suspend.detail({"address": address}), "status_ms": self.now - 60000}
+        with self.mock.patch.object(self.suspend, "hc_json", recent):
+            self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(all(self.suspend.alive(p) for p in every))
+        self.assertNotIn("suspended", self.task(1))
+        # A pid saved before the wait that names another process by then (reused) is never signalled.
+        seen = []
+        real = self.suspend.started
+
+        def started(pids):
+            seen.append(1)
+            return {p: f"{v} (then)" if len(seen) > 1 else v for p, v in (real(pids) or {}).items()}
+        with self.mock.patch.object(self.suspend, "started", started), self.mock.patch.object(self.suspend, "TERM_WAIT_S", 1):
+            self.assertEqual(self.suspend.end_tree(self.pid, sleep=lambda s: None), [])
+        self.assertTrue(all(self.suspend.alive(p) for p in every))
+
     def test_a_problem_herdr_found_still_reads_suspended(self):
         self.start_agent()
         self.assertEqual(self.sweep()[0], ["APP-1"])

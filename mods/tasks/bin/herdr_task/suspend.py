@@ -4,6 +4,7 @@ The task keeps its question and its agent's session; commands.start_again brings
 with the person's answer (resume --message, tell, the web chat) and launch() forgets the suspension."""
 import os
 import signal
+import subprocess
 import time
 
 from .agents import agent_running, asking, detail, live_agents, own_work, task_status, status_word
@@ -44,6 +45,13 @@ def quiet_since(k, a):
     return max(at)
 
 
+def waited_since(t, k, a, needs):
+    """Since when it has needed the person: a problem (needs attention) counts from when it appeared, not from the
+    agent's last turn (a ready task can sit idle for hours on its checks before they fail)."""
+    at = quiet_since(k, a)
+    return max(at, t.get("attention_at") or 0) if needs == "attention" else at
+
+
 def candidate(s, t, limit):
     """(its one worker's hc get, its agent record, needs, why) when this task may be suspended now, else None."""
     if t.get("state") not in ("running", "ready") or t.get("suspended") or t.get("lane"):
@@ -60,7 +68,7 @@ def candidate(s, t, limit):
     if status != "needs" or needs not in WAITS:
         return None
     a = next((a for a in t.get("agents") or [] if a.get("address") == k["address"]), None)
-    if not a or now() - quiet_since(k, a) < limit:
+    if not a or now() - waited_since(t, k, a, needs) < limit:
         return None
     return k, a, needs, view(s, t, running).get("why")
 
@@ -81,7 +89,29 @@ def alive(pid):
     return True
 
 
-def signal_all(pids, sig):
+def started(pids):
+    """{pid: its start time} for those still running: a pid saved before a wait is signalled only while it still
+    names the same process (one that ended may have had its pid reused by then)."""
+    pids = [str(p) for p in pids]
+    if not pids:
+        return {}
+    try:
+        out = subprocess.run(["ps", "-o", "pid=,lstart=", "-p", ",".join(pids)], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {pid: rest.strip() for pid, _, rest in (line.strip().partition(" ") for line in out.splitlines()) if pid}
+
+
+def same(pids, ids):
+    """Those of pids still the processes ids saw (all of them when ps couldn't say)."""
+    now_ids = started(pids) if ids is not None else None
+    if now_ids is None:
+        return list(pids)
+    return [p for p in pids if str(p) in now_ids and now_ids[str(p)] == ids.get(str(p))]
+
+
+def signal_all(pids, sig, ids=None):
+    pids = same(pids, ids) if ids is not None else pids
     for p in pids:
         try:
             os.kill(int(p), sig)
@@ -102,19 +132,21 @@ def end_tree(pid, sleep=time.sleep):
     """Ends an agent the way its terminal closing would (SIGTERM: pi, Claude Code and Codex save their session and
     stop their MCP servers), SIGKILL only when it won't go; then whatever it left behind. Returns the pids still
     alive after that (none, normally)."""
-    tree = [str(pid)] + kids(pid, fresh=True)
-    signal_all([pid], signal.SIGTERM)
+    pid = str(pid)
+    tree = [pid] + kids(pid, fresh=True)
+    ids = started(tree)
+    signal_all([pid], signal.SIGTERM, ids)
     if wait_gone([pid], TERM_WAIT_S, sleep):
-        signal_all([pid], signal.SIGKILL)
+        signal_all([pid], signal.SIGKILL, ids)
         wait_gone([pid], LEFT_WAIT_S, sleep)
     rest = [p for p in tree[1:] if alive(p)]
-    signal_all(rest, signal.SIGTERM)
+    signal_all(rest, signal.SIGTERM, ids)
     rest = wait_gone(rest, LEFT_WAIT_S, sleep)
-    signal_all(rest, signal.SIGKILL)
-    return wait_gone(tree, LEFT_WAIT_S, sleep)
+    signal_all(rest, signal.SIGKILL, ids)
+    return same(wait_gone(tree, LEFT_WAIT_S, sleep), ids)
 
 
-def suspend(s, t, k, a, needs, why, report, hc=None):
+def suspend(s, t, k, a, needs, why, report, hc=None, limit=0):
     """Ends the task's waiting agent and keeps what brings it back. False when its session isn't known (it could
     only come back with a handoff, losing what it had in mind)."""
     from .tick import quiet_hc
@@ -124,6 +156,8 @@ def suspend(s, t, k, a, needs, why, report, hc=None):
     fresh = hc_json("get", k["address"])
     pid = (k.get("foreground") or {}).get("pid")
     if not fresh or (fresh.get("foreground") or {}).get("pid") != pid or not agent_running(fresh) or not at_rest(t, fresh):
+        return False
+    if now() - waited_since(t, fresh, a, needs) < limit:  # a short turn taken since, ending on a new question
         return False
     k = fresh
     session = a.get("session")
@@ -177,7 +211,7 @@ def suspend_pass(report, folder=None):
             for t in s.data["tasks"]:
                 try:
                     c = candidate(s, t, limit)
-                    if c and suspend(s, t, *c, report):
+                    if c and suspend(s, t, *c, report, limit=limit):
                         out.append(s.ref(t))
                 except Exception as e:  # never stops the others
                     report.setdefault("suspend_error", []).append(f"{s.ref(t)}: {e}")
