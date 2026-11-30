@@ -930,6 +930,17 @@ def cmd_config(args):
 
 
 def cmd_rm(args):
+    # SHEP-10: a removed task's lane closes first, while the task is still there to say whose it was: its
+    # terminals end (not the one running rm), then what they left running in the background.
+    with open_store(args, write=False) as s:
+        t = s.find(args.id)
+    me = os.environ.get("HC_TERMINAL_ID")
+    ended = []
+    for k in live_agents(s.key(t)) + live_helpers(s.key(t)):
+        if k.get("address") != me and run(["hc", "kill", k["address"]]).returncode == 0:
+            stop_note("rm-kill", task=s.ref(t), terminal=k["address"], by="rm")
+            ended.append(k["address"])
+    stopped = reap_task(s, t, "rm")
     with open_store(args) as s:
         t = s.find(args.id)
         s.data["tasks"].remove(t)
@@ -937,15 +948,9 @@ def cmd_rm(args):
             if t["id"] in (o.get("after") or []):
                 o["after"] = [i for i in o["after"] if i != t["id"]]
         s.dirty = True
-    # SHEP-10: a removed task's lane closes: its terminals end (not the one running rm), then what they left running.
-    me = os.environ.get("HC_TERMINAL_ID")
-    ended = [k["address"] for k in live_agents(s.key(t)) + live_helpers(s.key(t)) if k.get("address") != me]
-    for address in ended:
-        stop_note("rm-kill", task=s.ref(t), terminal=address, by="rm")
-        run(["hc", "kill", address])
-    stopped = reap_task(s, t, "rm")
     note = f" Its worktree {t['worktree']} is still there." if t.get("worktree") and os.path.isdir(t["worktree"]) else ""
     note += f" Stopped {len(stopped)} process{'es' if len(stopped) != 1 else ''} it left running." if stopped else ""
+    note += " Could not look for processes it left running (hc or ps did not answer)." if stopped is None else ""
     say(args, {"id": t["id"], "removed": True, "ended": ended, "stopped": stopped}, f"{s.ref(t)} removed.{note}")
 
 

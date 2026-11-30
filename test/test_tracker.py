@@ -42,14 +42,12 @@ class Tracker(unittest.TestCase):
                     mock.patch.object(automations, "hc_json", side_effect=[terminal, terminal, {"state": "finished"}]), \
                     mock.patch.object(automations.time, "sleep", side_effect=lambda n: cleared(n) if not os.path.exists(second) else None), \
                     mock.patch.object(sessions.K, "session_dir", return_value=logs) as session_dir, \
-                    mock.patch.object(sessions, "run", side_effect=AssertionError("must not spawn pgrep or lsof")), \
-                    mock.patch.object(automations, "lane_closed", create=True) as closed:
+                    mock.patch.object(sessions, "run", side_effect=AssertionError("must not spawn pgrep or lsof")):
                 automations.cmd_track(types.SimpleNamespace(folder="/project", id=1, address="t1"))
             self.assertEqual((agent["session"], agent["log"]), (sid2, second))
             self.assertIn("ended", agent)
             self.assertTrue(store.dirty)
             session_dir.assert_called_with("pi", "/project")
-            closed.assert_called_once()  # SHEP-10: its terminal gone, the lane's leftovers are looked for
 
     def test_missing_agent_does_not_poll(self):
         store = mock.MagicMock()

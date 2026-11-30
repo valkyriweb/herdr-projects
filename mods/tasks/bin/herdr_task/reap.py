@@ -2,10 +2,12 @@
 started in a process group of its own (nohup, &, setsid) is handed to launchd (pid 1) and outlives the lane.
 Every process a task's agent starts inherits HERDR_BROWSER_TASK=<its herdr.task key> (launch()), so when
 the lane closes (Done and its terminals ended, rm, its last terminal killed) reap() stops what still carries
-that key: by process group, SIGTERM, then SIGKILL after GRACE_S. An Apple binary hides its environment, so
-an orphan (pid 1 its parent) whose cwd is inside the task's own worktree goes too. Never touched: another
-user's processes, anything whose HC_TERMINAL_ID terminal is still live, another task's key, herdr-task
-itself and its callers, Herdr's own processes, and the task's browser (browser_pass() closes that)."""
+that key: SIGTERM, then SIGKILL after GRACE_S, a whole process group only when everything in it is the task's.
+An Apple binary hides its environment: such a process is the task's under one that is (npm's sh -c), or as an
+orphan (pid 1 its parent) whose cwd is inside the task's own worktree. Before each signal the process is checked
+to be the same one (its start time). Never touched: another user's processes, anything whose HC_TERMINAL_ID
+terminal is still live, another task's key or none, herdr-task itself and its callers, Herdr's own processes,
+and the task's browser (browser_pass() closes that)."""
 
 import ctypes
 import ctypes.util
@@ -30,19 +32,21 @@ KEEP_IN = ("/Herdr.app/", "/HerdrServer.app/", "/Herdr Core.app/", "/herdr-core/
 
 
 def _table():
-    """{pid: (ppid, pgid, uid)} of every process, or None when ps can't say."""
+    """{pid: (ppid, pgid, uid, start)} of every process, or None when ps can't say. start (ps's lstart) tells a
+    process from a later one given the same pid."""
     try:
-        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,uid="], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=10)
+        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,lstart="], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=10,
+                           env=dict(os.environ, LC_ALL="C"))
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
         return None
     out = {}
     for line in r.stdout.splitlines():
-        f = line.split()
-        if len(f) == 4 and all(x.isdigit() for x in f):
-            out[int(f[0])] = (int(f[1]), int(f[2]), int(f[3]))
+        f = line.split(None, 4)
+        if len(f) == 5 and all(x.isdigit() for x in f[:4]):
+            out[int(f[0])] = (int(f[1]), int(f[2]), int(f[3]), " ".join(f[4].split()))
     return out or None
 
 
@@ -138,15 +142,15 @@ def _inside(path, folder):
 def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
     """Stops what the task `key` left running (see the module's doc). `worktree`: the task's own worktree
     (never the project folder itself), for the cwd fallback. Returns what it stopped,
-    [{"pid", "pgid", "command"}], each SIGKILLed one with "killed": True; [] when hc or ps can't say."""
+    [{"pid", "pgid", "command"}], each SIGKILLed one with "killed": True; None when hc or ps can't say."""
     try:
         terms = hc_json("ls")
     except Fail:  # hc refused (not the account's own environment): nothing can be told live
-        return []
+        return None
     procs = _table()
-    if terms is None or not procs:
-        return []
-    live = {k.get("address") for k in terms.get("terminals") or [] if k.get("state") == "live"}
+    if terms is None or procs is None:
+        return None
+    live = {k["address"] for k in terms.get("terminals") or [] if k.get("state") == "live" and k.get("address")}
     uid, me = os.getuid(), os.getpid()
     mine, p = set(), me
     while p > 1 and p not in mine:  # herdr-task and whoever called it (an agent running rm, the scheduler)
@@ -157,53 +161,70 @@ def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
     seen = {}
 
     def owner(pid):
-        """True: the task's; False: someone else's; None: can't tell (hidden environment)."""
+        """True: the task's; False: someone else's; None: can't tell (its environment is hidden)."""
         if pid not in seen:
-            ppid, _, puid = procs[pid]
+            ppid, _, puid, _ = procs[pid]
             argv, env = (None, None) if puid != uid or pid <= 1 or pid in mine else proc_args(pid)
             if not argv or kept(argv):
                 seen[pid] = (False, argv)
-            elif env and env.get(TERMINAL) in live:
-                seen[pid] = (False, argv)
-            elif env and env.get(TAG):
-                seen[pid] = (env[TAG] == key, argv)
-            elif wt and ppid == 1 and _inside(proc_cwd(pid) or "/", wt):
-                seen[pid] = (True, argv)
+            elif env is None:
+                # An Apple binary hides its environment: the task's only as an orphan inside its own worktree.
+                seen[pid] = (True if wt and ppid == 1 and _inside(proc_cwd(pid) or "/", wt) else None, argv)
             else:
-                seen[pid] = (None if env is None else False, argv)
+                seen[pid] = (env.get(TERMINAL) not in live and env.get(TAG) == key, argv)
         return seen[pid][0]
 
-    ours = [pid for pid, (_, _, puid) in procs.items() if puid == uid and owner(pid) is True]
+    def claimed(pid):
+        """owner(), and a hidden one (sh, sleep) is the task's when the nearest process above it that can be
+        told is (npm's sh -c under it)."""
+        own, p, hops = owner(pid), procs[pid][0], 0
+        while own is None and p > 1 and p in procs and hops < 64:
+            if owner(p) is not None:
+                return True if owner(p) else None
+            p, hops = procs[p][0], hops + 1
+        return own
+
+    ours = [pid for pid, row in procs.items() if row[2] == uid and claimed(pid) is True]
     if not ours:
         return []
-    groups, singles = {}, []
+    groups, singles = set(), []
     for pid in ours:
         g = procs[pid][1]
-        members = [m for m, (_, mg, _) in procs.items() if mg == g]
-        # A whole group only when nobody else is in it (a hidden one, like sh or sleep, goes with its group).
-        if g > 1 and g not in my_groups and all(owner(m) is not False for m in members):
-            groups[g] = members
+        # A whole group only when every process in it is the task's.
+        if g > 1 and g not in my_groups and all(claimed(m) is True for m, row in procs.items() if row[1] == g):
+            groups.add(g)
         else:
             singles.append(pid)
-    stopped = [{"pid": pid, "pgid": procs[pid][1], "command": " ".join(seen[pid][1] or [])[:200]}
-               for pid in sorted(set(ours) | {m for ms in groups.values() for m in ms if owner(m) is True})]
+    approved = {pid: procs[pid][3] for pid in ours}
+    stopped = [{"pid": pid, "pgid": procs[pid][1], "command": " ".join(seen[pid][1] or [])[:200]} for pid in sorted(ours)]
+
+    def same(now, pid):
+        return pid in now and now[pid][3] == approved.get(pid)
 
     def send(sig):
+        """Each signal goes only to processes checked above that are still the same ones (start time): a group
+        whole while nobody new joined it, else its checked members one by one."""
+        now = _table()
+        if now is None:
+            return
         for g in groups:
-            try:
-                os.killpg(g, sig)
-            except OSError:
-                pass
+            members = [m for m, row in now.items() if row[1] == g]
+            whole = members and all(same(now, m) for m in members)
+            for target in ([None] if whole else [m for m in members if same(now, m)]):
+                try:
+                    os.killpg(g, sig) if target is None else os.kill(target, sig)
+                except OSError:
+                    pass
         for pid in singles:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
+            if same(now, pid):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
 
     def left():
         now = _table() or {}
-        return [m for g, ms in groups.items() for m in ms if now.get(m, (0, None))[1] == g] + \
-            [pid for pid in singles if pid in now]
+        return [pid for pid in approved if same(now, pid)]
 
     send(signal.SIGTERM)
     end = time.time() + grace
@@ -211,9 +232,6 @@ def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
         time.sleep(0.2)
     survivors = set(left())
     if survivors:
-        # Only groups an original member is still in (so the group wasn't reused), and singles still there.
-        groups = {g: ms for g, ms in groups.items() if survivors & set(ms)}
-        singles = [pid for pid in singles if pid in survivors]
         send(signal.SIGKILL)
         for s in stopped:
             if s["pid"] in survivors:
@@ -222,13 +240,41 @@ def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
     return stopped
 
 
-def reap_task(s, t, why):
-    """reap() for a task of this list: nothing for a lane on another machine (its processes are there)."""
+def leftovers():
+    """What any task might have left, read once for many (the tick's lane_close_pass()): the keys this user's
+    processes carry, and the cwds of orphans whose environment is hidden. None when ps can't say."""
+    procs = _table()
+    if procs is None:
+        return None
+    uid, keys, cwds = os.getuid(), set(), []
+    for pid, (ppid, _, puid, _) in procs.items():
+        if puid != uid or pid <= 1:
+            continue
+        argv, env = proc_args(pid)
+        if not argv or kept(argv):
+            continue
+        if env is None and ppid == 1:
+            cwds.append(proc_cwd(pid) or "/")
+        elif env and env.get(TAG):
+            keys.add(env[TAG])
+    return keys, cwds
+
+
+def task_worktree(s, t):
+    """The task's own worktree, for the cwd fallback: never the project folder itself."""
+    wt = t.get("worktree") if t.get("mode") == "worktree" else None
+    return None if not wt or os.path.realpath(wt) == os.path.realpath(s.loc["folder"]) else os.path.realpath(wt)
+
+
+def reap_task(s, t, why, found=None):
+    """reap() for a task of this list: nothing for a lane on another machine (its processes are there). None
+    when hc or ps can't say now (looked at again later); [] after an error (noted, never retried). With
+    `found` (leftovers()), [] at once when nothing running can be the task's."""
     if t.get("lane"):
         return []
-    wt = t.get("worktree") if t.get("mode") == "worktree" else None
-    if wt and os.path.realpath(wt) == os.path.realpath(s.loc["folder"]):
-        wt = None
+    wt = task_worktree(s, t)
+    if found is not None and s.key(t) not in found[0] and not (wt and any(_inside(c, wt) for c in found[1])):
+        return []
     try:
         return reap(s.key(t), wt, s.ref(t), why)
     except Exception as e:  # noqa: BLE001 - never stops the closeout it is part of
