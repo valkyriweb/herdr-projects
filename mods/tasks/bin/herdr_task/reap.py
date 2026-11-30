@@ -24,6 +24,7 @@ from .base import Fail, hc_json, stop_note
 TAG = "HERDR_BROWSER_TASK"
 TERMINAL = "HC_TERMINAL_ID"
 GRACE_S = 5
+KILL_WAIT_S = 2
 # Herdr's own processes, by the program's name or folder, whatever they inherited.
 KEEP_NAMES = {"hc", "herdr", "herdr-core", "herdr-app", "herdr-task", "herdr-browser", "herdr-browser-view",
               "herdr-artifact", "herdr-secret", "herdr-automations", "agent-browser", "Herdr", "HerdrServer"}
@@ -32,10 +33,10 @@ KEEP_IN = ("/Herdr.app/", "/HerdrServer.app/", "/Herdr Core.app/", "/herdr-core/
 
 
 def _table():
-    """{pid: (ppid, pgid, uid, start)} of every process, or None when ps can't say. start (ps's lstart) tells a
-    process from a later one given the same pid."""
+    """{pid: (ppid, pgid, uid, start)} of every process still running (a zombie has ended), or None when ps can't
+    say. start (ps's lstart) tells a process from a later one given the same pid."""
     try:
-        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,lstart="], stdout=subprocess.PIPE,
+        r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="], stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=10,
                            env=dict(os.environ, LC_ALL="C"))
     except (OSError, subprocess.SubprocessError):
@@ -44,9 +45,9 @@ def _table():
         return None
     out = {}
     for line in r.stdout.splitlines():
-        f = line.split(None, 4)
-        if len(f) == 5 and all(x.isdigit() for x in f[:4]):
-            out[int(f[0])] = (int(f[1]), int(f[2]), int(f[3]), " ".join(f[4].split()))
+        f = line.split(None, 5)
+        if len(f) == 6 and all(x.isdigit() for x in f[:4]) and "Z" not in f[4]:
+            out[int(f[0])] = (int(f[1]), int(f[2]), int(f[3]), " ".join(f[5].split()))
     return out or None
 
 
@@ -142,7 +143,7 @@ def _inside(path, folder):
 def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
     """Stops what the task `key` left running (see the module's doc). `worktree`: the task's own worktree
     (never the project folder itself), for the cwd fallback. Returns what it stopped,
-    [{"pid", "pgid", "command"}], each SIGKILLed one with "killed": True; None when hc or ps can't say."""
+    [{"pid", "pgid", "command"}], each SIGKILLed one with "killed": True; None when hc or ps can't say, or one hasn't ended (asked again later)."""
     try:
         terms = hc_json("ls")
     except Fail:  # hc refused (not the account's own environment): nothing can be told live
@@ -203,10 +204,10 @@ def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
 
     def send(sig):
         """Each signal goes only to processes checked above that are still the same ones (start time): a group
-        whole while nobody new joined it, else its checked members one by one."""
+        whole while nobody new joined it, else its checked members one by one. False when ps can't say."""
         now = _table()
         if now is None:
-            return
+            return False
         for g in groups:
             members = [m for m, row in now.items() if row[1] == g]
             whole = members and all(same(now, m) for m in members)
@@ -221,21 +222,28 @@ def reap(key, worktree=None, ref=None, why=None, grace=GRACE_S):
                     os.kill(pid, sig)
                 except OSError:
                     pass
+        return True
 
-    def left():
-        now = _table() or {}
-        return [pid for pid in approved if same(now, pid)]
+    def wait(secs):
+        """The checked ones still running after up to secs; None when ps can't say."""
+        end = time.time() + secs
+        while True:
+            now = _table()
+            left = None if now is None else [pid for pid in approved if same(now, pid)]
+            if not left or time.time() >= end:
+                return left
+            time.sleep(0.2)
 
-    send(signal.SIGTERM)
-    end = time.time() + grace
-    while left() and time.time() < end:
-        time.sleep(0.2)
-    survivors = set(left())
+    survivors = wait(grace) if send(signal.SIGTERM) else None
     if survivors:
-        send(signal.SIGKILL)
         for s in stopped:
             if s["pid"] in survivors:
                 s["killed"] = True
+        survivors = wait(KILL_WAIT_S) if send(signal.SIGKILL) else None
+    if survivors is None or survivors:
+        # Not known to have ended: the closeout looks again later.
+        stop_note("reap", task=ref or key, why=why, stopped=stopped, unconfirmed=survivors or "ps")
+        return None
     stop_note("reap", task=ref or key, why=why, stopped=stopped)
     return stopped
 
@@ -261,19 +269,25 @@ def leftovers():
 
 
 def task_worktree(s, t):
-    """The task's own worktree, for the cwd fallback: never the project folder itself."""
-    wt = t.get("worktree") if t.get("mode") == "worktree" else None
+    """The task's own worktree here, for the cwd fallback: never the project folder itself, nor a lane's on
+    another machine."""
+    wt = t.get("worktree") if t.get("mode") == "worktree" and not t.get("lane") else None
     return None if not wt or os.path.realpath(wt) == os.path.realpath(s.loc["folder"]) else os.path.realpath(wt)
 
 
-def reap_task(s, t, why, found=None):
-    """reap() for a task of this list: nothing for a lane on another machine (its processes are there). None
-    when hc or ps can't say now (looked at again later); [] after an error (noted, never retried). With
-    `found` (leftovers()), [] at once when nothing running can be the task's."""
-    if t.get("lane"):
-        return []
+def may_have_left(s, t, found):
+    """Whether something running (found: leftovers()) can be the task's: its key, or a hidden orphan in its worktree."""
     wt = task_worktree(s, t)
-    if found is not None and s.key(t) not in found[0] and not (wt and any(_inside(c, wt) for c in found[1])):
+    return s.key(t) in found[0] or bool(wt and any(_inside(c, wt) for c in found[1]))
+
+
+def reap_task(s, t, why, found=None):
+    """reap() for a task of this list, of this machine's processes: a lane on another machine has its helpers
+    here, its worker's processes there (not stopped yet). None when hc or ps can't say now, or something hasn't
+    ended (looked at again later); [] after an error (noted, never retried). With `found` (leftovers()), [] at
+    once when nothing running can be the task's."""
+    wt = task_worktree(s, t)
+    if found is not None and not may_have_left(s, t, found):
         return []
     try:
         return reap(s.key(t), wt, s.ref(t), why)

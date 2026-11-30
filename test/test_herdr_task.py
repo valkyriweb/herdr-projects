@@ -3986,11 +3986,26 @@ class LaneServersStop(unittest.TestCase):
         for argv in (["node", "server.js"], ["php", "-S", "127.0.0.1:18028"], ["npm", "run", "start"]):
             self.assertFalse(kept(argv), argv)
 
-    def test_a_remote_lane_is_left_to_its_machine(self):
+    def test_a_remote_lane_goes_here_by_its_key_only(self):
+        """Its helpers run here; its worktree is the other machine's path, never a cwd fallback here."""
         s = Store([{"id": 1, "title": "x", "state": "done", "mode": "worktree", "worktree": self.wt,
                     "lane": {"machine": "vm"}, "agents": []}])
-        self.patched(self.reap, "reap", lambda *a, **k: self.fail("reaped a remote lane here"))
-        self.assertEqual(self.reap.reap_task(s, s.data["tasks"][0], "done"), [])
+        got = []
+        self.patched(self.reap, "reap", lambda *a, **k: got.append(a) or [])
+        self.reap.reap_task(s, s.data["tasks"][0], "done")
+        self.assertEqual(got, [("f#1", None, "SHEP-1", "done")])
+
+    def test_not_done_until_each_one_is_seen_to_have_ended(self):
+        """A process still there after SIGKILL, or ps not answering while it waits: None (looked at again)."""
+        pid, _ = self.server(tag="f#1")
+        self.patched(self.reap.os, "kill", lambda *a: None)
+        self.patched(self.reap.os, "killpg", lambda *a: None)
+        self.patched(self.reap, "KILL_WAIT_S", 0.2)
+        self.assertIsNone(self.reap.reap("f#1", self.wt, grace=0.2))
+        self.assertTrue(self.alive(pid))
+        real, calls = self.reap._table, []
+        self.patched(self.reap, "_table", lambda: calls.append(1) or (real() if len(calls) < 3 else None))
+        self.assertIsNone(self.reap.reap("f#1", self.wt, grace=0.2))
 
     def test_the_project_folder_itself_is_never_the_cwd_fallback(self):
         s = Store([{"id": 1, "title": "x", "state": "done", "mode": "here", "worktree": self.wt, "agents": []}])
@@ -4026,7 +4041,7 @@ class LaneServersStop(unittest.TestCase):
                        {"id": 2, "title": "Other", "state": "running", "mode": "worktree", "worktree": self.wt,
                         "agents": [{"address": "t2", "at": 1000}]}])
         for mod, name, value in ((tick, "store_files", lambda folder=None: ["list"]),
-                                 (tick, "read_list", lambda p: {"folder": self.root, "tasks": store.data["tasks"]}),
+                                 (tick, "read_list", lambda p: {"folder": self.root, "slug": "f", "tasks": store.data["tasks"]}),
                                  (tick, "Store", lambda loc: store), (tick, "locate", lambda f: {}),
                                  (tick, "hc_json", lambda *a: {"terminals": [{"address": "t2", "state": "live"}] if "herdr.task=f#2" in a else []}),
                                  (tick, "live_agents", lambda key: []),
@@ -4079,7 +4094,7 @@ class LaneCloses(unittest.TestCase):
                              "agents": [{"address": "t1", "at": 1000}]}])
         self.task = self.store.data["tasks"][0]
         self.reaped, self.ran, self.live, self.helpers, self.listed, self.failing = [], [], [], [], {"terminals": []}, set()
-        self.answers = []
+        self.answers, self.asked = [], []
         fake_reap = lambda s, t, why, found=None: self.reaped.append((s.ref(t), why)) or (self.answers.pop(0) if self.answers else [{"pid": 4242}])
         for mod, name, value in ((tick, "reap_task", fake_reap), (commands, "reap_task", fake_reap),
                                  (tick, "leftovers", lambda: ({"f#1"}, [])),
@@ -4092,9 +4107,9 @@ class LaneCloses(unittest.TestCase):
                                  (commands, "live_helpers", lambda key: list(self.helpers)),
                                  (tick, "live_agents", lambda key: list(self.live)), (tick, "detail", lambda k: k),
                                  (tick, "store_files", lambda folder=None: ["list"]),
-                                 (tick, "read_list", lambda p: {"folder": "/", "tasks": self.store.data["tasks"]}),
+                                 (tick, "read_list", lambda p: {"folder": "/", "slug": "f", "tasks": self.store.data["tasks"]}),
                                  (tick, "Store", lambda loc: self.store), (tick, "locate", lambda f: {}),
-                                 (tick, "hc_json", lambda *a: self.listed)):
+                                 (tick, "hc_json", lambda *a: self.asked.append(a) or self.listed)):
             p = mock.patch.object(mod, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -4129,16 +4144,28 @@ class LaneCloses(unittest.TestCase):
         self.assertEqual(len(self.reaped), 2)
 
     def test_rm_ends_its_terminals_then_reaps_then_removes(self):
-        self.live = [{"address": "t1"}, {"address": "t7"}, {"address": "t9"}]
+        self.live = [{"address": "t1"}, {"address": "t7"}]
         self.helpers = [{"address": "t2"}]
-        self.failing = {"t9"}
         seen = []
-        self.answers = []
         self.commands.reap_task = lambda s, t, why: seen.append([x["id"] for x in s.data["tasks"]]) or []
         with self.mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t7"}):   # rm run from one of its own terminals
             self.commands.cmd_rm(self.args())
-        self.assertEqual(self.ran, [["hc", "kill", "t1"], ["hc", "kill", "t9"], ["hc", "kill", "t2"]])
+        self.assertEqual(self.ran, [["hc", "kill", "t1"], ["hc", "kill", "t2"]])
         self.assertEqual(seen, [[1]])                               # still listed while its lane closes
+        self.assertEqual(self.store.data["tasks"], [])
+
+    def test_rm_keeps_the_task_while_its_lane_may_still_run(self):
+        """A terminal that did not end, or hc or ps not answering: the task stays (a later closeout goes by it)."""
+        import herdr_task.base as base
+        self.live, self.failing = [{"address": "t1"}, {"address": "t9"}], {"t9"}
+        with self.assertRaisesRegex(base.Fail, "t9 did not end"):
+            self.commands.cmd_rm(self.args())
+        self.assertEqual(self.reaped, [])
+        self.live, self.answers = [], [None]
+        with self.assertRaisesRegex(base.Fail, "Try again"):
+            self.commands.cmd_rm(self.args())
+        self.assertEqual([t["id"] for t in self.store.data["tasks"]], [1])
+        self.commands.cmd_rm(self.args())
         self.assertEqual(self.store.data["tasks"], [])
 
     def test_the_tick_reaps_a_lane_whose_terminals_all_ended_once(self):
@@ -4162,12 +4189,25 @@ class LaneCloses(unittest.TestCase):
         self.tick.lane_close_pass({})
         self.assertIn("reaped_at", self.task)
 
-    def test_the_tick_leaves_done_remote_and_never_started_tasks(self):
-        self.store.data["tasks"] += [{"id": 2, "state": "done", "agents": [{"address": "t4", "at": 5}]},
+    def test_the_tick_covers_done_and_remote_lanes_not_never_started_tasks(self):
+        """Done: a reviewer that outlived end_done()'s reap. A lane on another machine: its helpers here."""
+        self.store.data["tasks"] += [{"id": 2, "state": "done", "ended_at": 9, "reviewers": [{"address": "t4", "at": 5}]},
                                      {"id": 3, "state": "running", "lane": {"machine": "vm"}, "agents": [{"address": "vm/t5", "at": 5}]},
                                      {"id": 4, "state": "queued", "agents": []}]
         self.tick.lane_close_pass({})
-        self.assertEqual(self.reaped, [("SHEP-1", "lane-closed")])
+        self.assertEqual(sorted(self.reaped), [("SHEP-1", "lane-closed"), ("SHEP-2", "lane-closed"), ("SHEP-3", "lane-closed")])
+
+    def test_the_tick_asks_hc_by_label_only_about_lanes_something_may_be_left_from(self):
+        """One hc ls passes over a lane whose worker is still live (SHEP-2); one whose known terminals ended and
+        nothing running can be its (SHEP-3) is done with; SHEP-1's key is on a process, so hc is asked by label
+        (a helper of its own is still live) and it waits."""
+        self.store.data["tasks"] += [{"id": 2, "state": "running", "agents": [{"address": "t2", "at": 3000}]},
+                                     {"id": 3, "state": "done", "agents": [{"address": "t3", "at": 2000}]}]
+        self.listed = {"terminals": [{"address": "t2", "state": "live"}]}
+        self.tick.lane_close_pass({})
+        self.assertEqual(self.asked, [("ls",), ("ls", "--label", "herdr.task=f#1")])
+        self.assertEqual(self.reaped, [("SHEP-3", "lane-closed")])
+        self.assertEqual([t.get("reaped_at") is not None for t in self.store.data["tasks"]], [False, False, True])
 
 
 class Store:

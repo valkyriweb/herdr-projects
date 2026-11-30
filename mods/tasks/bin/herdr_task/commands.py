@@ -935,12 +935,22 @@ def cmd_rm(args):
     with open_store(args, write=False) as s:
         t = s.find(args.id)
     me = os.environ.get("HC_TERMINAL_ID")
-    ended = []
+    ended, failed = [], []
     for k in live_agents(s.key(t)) + live_helpers(s.key(t)):
-        if k.get("address") != me and run(["hc", "kill", k["address"]]).returncode == 0:
+        if k.get("address") == me:
+            continue
+        if run(["hc", "kill", k["address"]]).returncode == 0:
             stop_note("rm-kill", task=s.ref(t), terminal=k["address"], by="rm")
             ended.append(k["address"])
+        else:
+            failed.append(k["address"])
+    # The task stays while its lane may still be running: the record is what a later closeout goes by.
+    if failed:
+        raise Fail(f"{s.ref(t)} not removed: its terminal{'s' if len(failed) > 1 else ''} {', '.join(failed)} did not end. Try again.")
     stopped = reap_task(s, t, "rm")
+    if stopped is None:
+        raise Fail(f"{s.ref(t)} not removed: could not tell that what its lane left running has stopped (hc or ps "
+                   "did not answer, or a process has not ended yet). Try again.")
     with open_store(args) as s:
         t = s.find(args.id)
         s.data["tasks"].remove(t)
@@ -950,7 +960,6 @@ def cmd_rm(args):
         s.dirty = True
     note = f" Its worktree {t['worktree']} is still there." if t.get("worktree") and os.path.isdir(t["worktree"]) else ""
     note += f" Stopped {len(stopped)} process{'es' if len(stopped) != 1 else ''} it left running." if stopped else ""
-    note += " Could not look for processes it left running (hc or ps did not answer)." if stopped is None else ""
     say(args, {"id": t["id"], "removed": True, "ended": ended, "stopped": stopped}, f"{s.ref(t)} removed.{note}")
 
 

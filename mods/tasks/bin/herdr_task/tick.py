@@ -25,7 +25,7 @@ from .store import locate, read_list, Store, store_files
 from .queues import machine_hold, refresh_ext, running_count, set_hold, waiting_ext, waiting_for
 from .archive import archive_pass
 from .browsers import browser_pass
-from .reap import leftovers, reap_task
+from .reap import leftovers, may_have_left, reap_task
 from .output import progress_clock, say
 from .commands import back_to_work, begin, merge_now, MERGE_FAILED
 from .news import news_pass, typing
@@ -443,29 +443,41 @@ def end_done_pass(report, folder=None, pressed=False):
 
 
 def lane_started(t):
-    """When its last agent or helper started here (ms); 0 for a lane on another machine."""
-    return 0 if t.get("lane") else max([a.get("at") or 0 for a in (t.get("agents") or []) + (t.get("reviewers") or [])] or [0])
+    """When its last agent or helper started (ms)."""
+    return max([a.get("at") or 0 for a in (t.get("agents") or []) + (t.get("reviewers") or [])] or [0])
 
 
 def lane_close_pass(report, folder=None):
-    """SHEP-10: a task not Done whose terminals have all ended (killed, exited, its reviewer closed after its
-    worker) stops what its lane left running in the background (reap_task()), once per agent start. Done:
-    end_done(); rm: cmd_rm()."""
-    due = lambda t: t.get("state") != "done" and lane_started(t) > (t.get("reaped_at") or 0)
-    found = None  # one read of what runs, for every task (a reap() reads each process's environment)
+    """SHEP-10: a task (Done or not) whose terminals have all ended (killed, exited, its reviewer closed after
+    its worker) stops what its lane left running in the background (reap_task()), once per agent start. One hc
+    ls passes over lanes with a terminal it knows still live; for the rest what runs is read once (leftovers()),
+    and hc is asked by label (a worker's own helpers are labelled, not recorded) only about a lane something
+    running may be left from."""
+    due = lambda t: lane_started(t) > (t.get("reaped_at") or 0)
+    lists = []
     for p in store_files(folder):
         d = read_list(p)
-        if not d or not os.path.isdir(d.get("folder") or "") or not any(due(t) for t in d.get("tasks") or []):
-            continue
+        if d and os.path.isdir(d.get("folder") or "") and any(due(t) for t in d.get("tasks") or []):
+            lists.append(d)
+    terms = hc_json("ls") if lists else None
+    if terms is None:
+        return
+    live = {k.get("address") for k in terms.get("terminals") or [] if k.get("state") == "live"}
+    ended = lambda t: due(t) and not live & {a.get("address") for a in (t.get("agents") or []) + (t.get("reviewers") or [])}
+    lists = [d for d in lists if any(ended(t) for t in d.get("tasks") or [])]
+    found = leftovers() if lists else None
+    if found is None:
+        return
+    for d in lists:
         with Store(locate(d["folder"])) as s:
             for t in s.data["tasks"]:
-                if not due(t):
+                if not ended(t):
                     continue
-                listed = hc_json("ls", "--label", f"herdr.task={s.key(t)}")
-                if listed is None or any(k.get("state") == "live" for k in listed.get("terminals") or []):
-                    continue
-                found = found or leftovers()
-                stopped = reap_task(s, t, "lane-closed", found) if found else None
+                if may_have_left(s, t, found):
+                    listed = hc_json("ls", "--label", f"herdr.task={s.key(t)}")
+                    if listed is None or any(k.get("state") == "live" for k in listed.get("terminals") or []):
+                        continue
+                stopped = reap_task(s, t, "lane-closed", found)
                 if stopped is None:
                     continue
                 t["reaped_at"] = now()
