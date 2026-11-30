@@ -6,7 +6,7 @@ import os
 import signal
 import time
 
-from .agents import agent_running, detail, live_agents, task_status, status_word
+from .agents import agent_running, asking, detail, live_agents, own_work, task_status, status_word
 from .base import now, stop_note, STORE
 from .launch import resume_argv
 from .news import typing
@@ -16,7 +16,9 @@ from .settings import machine_option
 from .store import locate, read_list, Store, store_files
 
 SUSPEND_AFTER_H = 4            # Settings > Machines "Suspend waiting agents after" (machine_option suspend_after); 0: never
-WAITS = ("asks", "reply", "attention")
+# Only an agent that ended its turn: one blocked on a question or permission card is mid-turn (its tool call and
+# the card's hook would be lost), so it is never suspended.
+WAITS = ("reply", "attention")
 TERM_WAIT_S = 30               # a graceful exit (pi closes its MCP servers) before SIGKILL
 LEFT_WAIT_S = 5                # what outlived its agent (an MCP server, a tool) after SIGTERM, before SIGKILL
 WHY_MAX = 120
@@ -52,7 +54,7 @@ def candidate(s, t, limit):
     if len(running) != 1 or "/" in running[0]["address"] or (running[0].get("labels") or {}).get("herdr.role") not in (None, "worker"):
         return None
     k = running[0]
-    if status_word(k) not in ("idle", "done", "blocked"):
+    if not at_rest(t, k):
         return None
     status, needs, _ = task_status(t, running)
     if status != "needs" or needs not in WAITS:
@@ -60,10 +62,13 @@ def candidate(s, t, limit):
     a = next((a for a in t.get("agents") or [] if a.get("address") == k["address"]), None)
     if not a or now() - quiet_since(k, a) < limit:
         return None
-    # Words the person is writing to it (its chat box or its input line) would be lost.
-    if typing(k["address"], k):
-        return None
     return k, a, needs, view(s, t, running).get("why")
+
+
+def at_rest(t, k):
+    """Its turn ended and nothing of it runs on: not working or asking, no background job, Monitor or helper of its
+    own at work (own_work()), and no words the person is writing to it (its chat box or its input line)."""
+    return status_word(k) in ("idle", "done") and not asking(k) and not own_work(t, [k]) and not typing(k["address"], k)
 
 
 def alive(pid):
@@ -114,6 +119,10 @@ def suspend(s, t, k, a, needs, why, report, hc=None):
     only come back with a handoff, losing what it had in mind)."""
     from .tick import quiet_hc
     refresh_sessions(s, t, [k])
+    # It may have taken up work or been written to since the pass looked: look again just before ending it.
+    k = detail(k)
+    if not agent_running(k) or not at_rest(t, k):
+        return False
     session = a.get("session")
     if not session or not resume_argv(a.get("argv") or [], session, t.get("worktree") or s.loc["folder"]):
         report.setdefault("suspend_skipped", []).append({"task": s.ref(t), "why": "no session to resume"})

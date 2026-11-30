@@ -159,7 +159,7 @@ export function place(list, task, { live = [], helpers = [], loaded = true, now 
   // Something Herdr found that only the person can sort out: failing checks, a conflict; while its agent is on it
   // (onIt()), Working with its agent's own line.
   const fixing = task.attention && onIt(task, live, now);
-  if (task.attention && !fixing) need("attention", task.attention);
+  if (task.attention && !fixing) need("attention", task.suspended && !live.length ? `Suspended · ${task.attention}` : task.attention);
   else if (retry?.over) need("provider", retry.reason);
   else if (retry) { section = "working"; why = retryLine(retry, now); }
   // Why it waits: herdr-task's words (its agent's own status line, its question or last words),
@@ -202,7 +202,7 @@ export function place(list, task, { live = [], helpers = [], loaded = true, now 
   // its process gone, the agent stopped.
   else if (live.length) need("reply", task.waits ?? REASONS.reply);
   // Ended while it waited on the person (SHEP-9, herdr-task's suspend.py): still theirs to answer, its session kept.
-  else if (task.suspended) need(task.suspended.needs === "asks" ? "asks" : "reply", suspendedWhy(task));
+  else if (task.suspended) need("reply", suspendedWhy(task));
   else need("stopped", REASONS.stopped);
   return { list, task, live, status, section, needs, why, ...(settles ? { settles } : {}) };
 }

@@ -40,8 +40,9 @@ describe("a task's status (as herdr-task's task_status)", () => {
     expect(at({ id: 1, state: "running", started: NOW - 600_000 })).toMatchObject({ section: "needs", needs: "stopped" });
   });
   test("SHEP-9: a suspended task still needs you, with what it asked; its agent back, its own status again", () => {
-    const sus = { id: 1, state: "running", started: NOW - 600_000, suspended: { at: NOW - 60_000, session: "s1", needs: "asks", why: "Which database?" } };
-    expect(at(sus)).toMatchObject({ section: "needs", needs: "asks", why: "Suspended · Which database?" });
+    const sus = { id: 1, state: "running", started: NOW - 600_000, suspended: { at: NOW - 60_000, session: "s1", needs: "reply", why: "Which database?" } };
+    expect(at(sus)).toMatchObject({ section: "needs", needs: "reply", why: "Suspended · Which database?" });
+    expect(at({ ...sus, attention: "Checks failing", attention_at: NOW - 3_600_000 })).toMatchObject({ section: "needs", needs: "attention", why: "Suspended · Checks failing" });
     expect(at({ ...sus, suspended: { at: NOW, session: "s1", needs: "reply" } })).toMatchObject({ section: "needs", needs: "reply", why: "Suspended" });
     expect(at(sus, [{ address: "t2", status: "working" }]).section).toBe("working");
   });

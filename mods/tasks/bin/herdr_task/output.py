@@ -19,14 +19,13 @@ def view(s, task, live=None):
     v["key"] = s.key(task)
     v["folder"] = s.loc["folder"]
     v["status"], v["needs"], v["why"] = task_status(task, running)
-    # Suspended (SHEP-9): task_status() says why, from what it asked when it was suspended.
-    suspended = not running and bool(task.get("suspended"))
-    if v["needs"] == "asks" and not suspended:
+    if v["needs"] == "asks":
         # Why it waits, at most LINE_MAX characters: a standard reason or its own question.
         k = next((k for k in running if status_word(k) == "blocked"), None) or next((k for k in running if asking(k)), None)
         st = k.get("status") if k and isinstance(k.get("status"), dict) else {}
         v["why"] = own_line(task, k and k["address"]) or (ask_reason(task, k["address"], held_ask(k["address"]), st.get("kind"), st.get("msg")) if k else v["why"])
-    if v["needs"] == "reply" and not suspended:
+    # Suspended (SHEP-9): task_status() says why, from what it asked when it was suspended.
+    if v["needs"] == "reply" and (running or not task.get("suspended")):
         # Refused ready with its rounds used up (review_refusal): the Assistant can add one.
         v["why"] = own_line(task) or (OUT_OF_ROUNDS if task.get("review_out") else None) or last_words(task)
     # Quiet but on its own background work (SHEP-53), or said ready but not at rest yet (SHEP-148):

@@ -6955,6 +6955,10 @@ class Suspend(unittest.TestCase):
         "while True: time.sleep(1)\n")
 
     def setUp(self):
+        if BIN not in sys.path:
+            sys.path.insert(0, BIN)
+        import herdr_task.commands
+        self.real_begin = herdr_task.commands.begin  # Scheduled fakes it
         Scheduled.setUp(self)
         import time
         from unittest import mock
@@ -6963,7 +6967,7 @@ class Suspend(unittest.TestCase):
         import herdr_task.suspend as suspend
         self.suspend, self.launch_mod, self.mock = suspend, launch, mock
         self.now = int(time.time() * 1000)
-        self.hc, self.pid, self.status, self.sid = [], None, "idle", "0198f2c4-5a5e-7c3a-9e51-2f3b4c5d6e7f"
+        self.hc, self.pid, self.status, self.sid, self.own = [], None, "idle", "0198f2c4-5a5e-7c3a-9e51-2f3b4c5d6e7f", False
         self.add("Pick the database")
         with self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
             t = s.find(1)
@@ -6991,6 +6995,7 @@ class Suspend(unittest.TestCase):
                   mock.patch.object(suspend, "view", lambda s, t, live: {"why": "Which database: Postgres or SQLite?"}),
                   mock.patch.object(suspend, "LEFT_WAIT_S", 2),
                   mock.patch.object(agents, "own_work", lambda task, live, ready=False: False),
+                  mock.patch.object(suspend, "own_work", lambda task, live, ready=False: self.own, create=True),
                   mock.patch.object(self.tick, "quiet_hc", quiet)]:
             p.start()
             self.addCleanup(p.stop)
@@ -7065,9 +7070,36 @@ class Suspend(unittest.TestCase):
         with open(settings.SETTINGS, "w") as f:
             json.dump(d, f)
 
-    def test_the_answer_resumes_the_same_session_with_the_answer_first(self):
+    def test_never_one_asking_on_its_own_work_or_busy_again_just_before_it_ends(self):
+        every = self.start_agent()
+        # Blocked on a question or permission card: mid-turn, its tool call and the card's hook would be lost.
+        self.status = "blocked"
+        self.assertEqual(self.sweep()[0], [])
+        self.status = "idle"
+        # A background job, Monitor or helper of its own still at work.
+        self.own = True
+        self.assertEqual(self.sweep()[0], [])
+        self.own = False
+        # It took up work while the pass looked up its session: looked at again just before it ends.
+        sessions = self.suspend.refresh_sessions
+
+        def busy(s, t, live):
+            sessions(s, t, live)
+            self.status = "working"
+        with self.mock.patch.object(self.suspend, "refresh_sessions", busy):
+            self.assertEqual(self.sweep()[0], [])
+        self.assertTrue(all(self.suspend.alive(p) for p in every))
+        self.assertNotIn("suspended", self.task(1))
+        self.assertEqual(self.hc, [])
+
+    def test_a_problem_herdr_found_still_reads_suspended(self):
         self.start_agent()
         self.assertEqual(self.sweep()[0], ["APP-1"])
+        from herdr_task.agents import task_status
+        t = {**self.task(1), "attention": "Checks failing", "attention_at": self.now - 3600000}
+        self.assertEqual(task_status(t, []), ("needs", "attention", "Suspended · Checks failing"))
+
+    def launches(self):
         ran = []
 
         def run(argv, **kw):
@@ -7076,9 +7108,30 @@ class Suspend(unittest.TestCase):
         for p in [self.mock.patch.object(self.launch_mod, "run", run),
                   self.mock.patch.object(self.launch_mod, "track", lambda s, t, address: None),
                   self.mock.patch.object(self.launch_mod, "hc_json", lambda *a: None),
-                  self.mock.patch.object(self.commands, "parent_for", lambda parent, space: None)]:
+                  self.mock.patch.object(self.commands, "parent_for", lambda parent, space: None),
+                  self.mock.patch.object(self.commands, "live_agents", lambda key: [])]:
             p.start()
             self.addCleanup(p.stop)
+        # Worktrees go under the run's one home, by the folder's name: the next test would find this one there.
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.task(1).get("worktree") or os.path.join(self.tmp, "none"), ignore_errors=True))
+        return ran
+
+    def test_starting_a_suspended_task_brings_its_session_back(self):
+        self.start_agent()
+        self.assertEqual(self.sweep()[0], ["APP-1"])
+        ran = self.launches()
+        self.mock.patch.object(self.commands, "begin", self.real_begin).start()
+        out = self.run_cmd(self.commands.cmd_start, id="1", now=True)
+        self.assertEqual(out["terminal"], "t8")
+        hc_run = next(a for a in ran if a[:2] == ["hc", "run"])
+        cmd = hc_run[hc_run.index("pi"):]
+        self.assertEqual(cmd[:6], ["pi", "--model", "anthropic/claude-opus-4-5", "--session", self.sid, self.commands.SUSPENDED_NUDGE])
+        self.assertNotIn("suspended", self.task(1))
+
+    def test_the_answer_resumes_the_same_session_with_the_answer_first(self):
+        self.start_agent()
+        self.assertEqual(self.sweep()[0], ["APP-1"])
+        ran = self.launches()
         out = self.run_cmd(self.commands.cmd_resume, id="1", message="SQLite, it's a single-user tool.")
         self.assertEqual((out["terminal"], out["resumed"]), ("t8", True))
         hc_run = next(a for a in ran if a[:2] == ["hc", "run"])
