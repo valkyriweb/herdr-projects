@@ -7149,6 +7149,16 @@ class Suspend(unittest.TestCase):
                 self.real_begin(s, t, ["pi"], "sp1")
             self.assertEqual((t["state"], t["queue"]), ("queued", plan))
             self.assertIn("suspended", t)
+            # As the tick records the failure; the next tick's start that works clears it.
+            t["attention"] = "Couldn't start: hc run failed"
+            s.dirty = True
+        with self.mock.patch.object(self.commands, "start_again", lambda *a, **kw: ({"address": "t8"}, True)), \
+                self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
+            t = s.find(1)
+            self.assertEqual((t["state"], t["attention"]), ("queued", "Couldn't start: hc run failed"))
+            self.assertEqual(self.real_begin(s, t, ["pi"], "sp1"), {"address": "t8"})
+            self.assertEqual(t["state"], "running")
+            self.assertFalse({"queue", "queued_at", "attention"} & set(t))
 
     def test_the_answer_resumes_the_same_session_with_the_answer_first(self):
         self.start_agent()

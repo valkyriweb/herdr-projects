@@ -271,7 +271,7 @@ def begin(s, t, argv, space, parent=None):
     if t.get("suspended"):
         a = start_again(s, t, space, parent=parent, nudge=SUSPENDED_NUDGE)[0]
         t["state"] = "running"
-        for k in ("queue", "queued_at", "held", "scheduled_for"):
+        for k in ("queue", "queued_at", "attention", "held", "scheduled_for"):
             t.pop(k, None)
         return a
     t["state"], t["started"] = "running", now()
