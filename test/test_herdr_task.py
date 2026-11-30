@@ -2821,6 +2821,15 @@ class PiLanes(unittest.TestCase):
         self.assertNotIn("--parent", command)
         self.assertEqual(agent["parent"], "mac-coordinator")
 
+    def test_a_lane_mirror_origin_is_https_for_github(self):
+        """GitHub SSH remotes become HTTPS there; HTTPS stays; a local path gives no origin."""
+        u = self.lane.origin_url
+        self.assertEqual(u("git@github.com:acme/widgets.git"), "https://github.com/acme/widgets.git")
+        self.assertEqual(u("ssh://git@github.com/acme/widgets"), "https://github.com/acme/widgets.git")
+        self.assertEqual(u("https://github.com/acme/widgets.git"), "https://github.com/acme/widgets.git")
+        self.assertIsNone(u("/Users/someone/repo"))
+        self.assertIsNone(u(""))
+
     def test_the_branch_goes_there_and_its_commits_come_back(self):
         """prepare() gives the other machine (a throwaway home) the branch, ready's pull() brings its commits back."""
         import shutil
@@ -2828,6 +2837,7 @@ class PiLanes(unittest.TestCase):
         os.makedirs(there)
         main, wt = os.path.join(self.root, "repo"), os.path.join(self.root, "wt")
         self.git(self.root, "init", "-q", "-b", "main", main)
+        self.git(main, "remote", "add", "origin", "git@github.com:acme/widgets.git")
         self.commit(main, "first")
         self.git(main, "worktree", "add", "-q", "-b", "task/1-x", wt)
         start = self.commit(wt, "started here")
@@ -2865,6 +2875,8 @@ class PiLanes(unittest.TestCase):
             lane = self.lane.prepare(s, t, "dl360")
         self.assertEqual((lane["machine"], lane["synced"], lane["home"]), ("dl360", start, there))
         self.assertEqual(self.git(lane["worktree"], "rev-parse", "HEAD"), start)
+        # The mirror there carries the folder's GitHub remote (as HTTPS), so the agent can push for itself.
+        self.assertEqual(self.git(lane["worktree"], "remote", "get-url", "origin"), "https://github.com/acme/widgets.git")
         tool = self.lane.own_path(lane)
         self.assertTrue(os.access(tool, os.X_OK))
         self.assertEqual(subprocess.run([sys.executable, tool, "--version"], capture_output=True).returncode, 0)
