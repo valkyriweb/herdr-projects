@@ -3792,6 +3792,236 @@ class ChecksUnreadable(PrLooks):
         self.assertTrue(github.denied(self.DENIED))
 
 
+class LaneServersStop(unittest.TestCase):
+    """SHEP-10: a lane's background servers (nohup … &, own process group, reparented to pid 1) stop when the
+    lane closes; another live lane's in the same folder stays. Real processes listening on real ports; hc is
+    faked (its live terminals), ps and the kernel are real."""
+
+    SERVER = ("import os, signal, socket, sys, time\n"
+              "if sys.argv[2] == 'deaf': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+              "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(5)\n"
+              "open(sys.argv[1] + '.tmp', 'w').write('%d %d' % (os.getpid(), s.getsockname()[1]))\n"
+              "os.rename(sys.argv[1] + '.tmp', sys.argv[1])\n"
+              "time.sleep(120)\n")
+
+    def setUp(self):
+        from unittest import mock
+        import shutil
+        sys.path.insert(0, BIN)
+        import herdr_task.reap as reap
+        self.reap = reap
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.wt = os.path.join(self.root, "wt")
+        os.makedirs(os.path.join(self.wt, "web"))
+        self.terms, self.notes, self.pids = [], [], []
+        self.addCleanup(self.kill_all)
+        for name, value in (("hc_json", lambda *a: {"terminals": self.terms}),
+                            ("stop_note", lambda kind, **f: self.notes.append((kind, f)))):
+            p = mock.patch.object(reap, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def kill_all(self):
+        import signal
+        for pid in self.pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def server(self, tag=None, terminal=None, cwd=None, deaf=False):
+        """`nohup server &` from a shell that then exits: the server is in its own process group, its parent
+        pid 1. Returns (pid, port)."""
+        import time
+        out = os.path.join(self.root, "srv-%d" % len(self.pids))
+        env = {k: v for k, v in os.environ.items() if k not in (self.reap.TAG, self.reap.TERMINAL)}
+        env.update({k: v for k, v in ((self.reap.TAG, tag), (self.reap.TERMINAL, terminal)) if v})
+        code = os.path.join(self.root, "server.py")
+        with open(code, "w") as f:
+            f.write(self.SERVER)
+        cmd = "nohup %s %s %s %s >/dev/null 2>&1 &" % (sys.executable, code, out, "deaf" if deaf else "plain")
+        subprocess.run(["sh", "-c", cmd], cwd=cwd or self.wt, env=env, start_new_session=True, check=True)
+        for _ in range(100):
+            if os.path.exists(out):
+                break
+            time.sleep(0.05)
+        with open(out) as f:
+            pid, port = map(int, f.read().split())
+        self.pids.append(pid)
+        return pid, port
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        # a zombie no one reaped yet counts as gone
+        ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(ps) and not ps.startswith("Z")
+
+    def listening(self, port):
+        import socket
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            return True
+        except OSError:
+            return False
+
+    def ppid(self, pid):
+        return int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 0)
+
+    def test_a_lanes_background_server_stops_and_another_lanes_in_the_same_folder_stays(self):
+        self.terms = [{"address": "t8", "state": "live"}]           # the other lane's agent is still live
+        ours, ours_port = self.server(tag="f#1")
+        theirs, their_port = self.server(tag="f#2", terminal="t8")
+        self.assertNotEqual(os.getpgid(ours), os.getpgrp())        # its own process group, as nohup … & from an agent
+        self.assertTrue(self.listening(ours_port) and self.listening(their_port))
+        stopped = self.reap.reap("f#1", self.wt, "SHEP-1", "done")
+        self.assertEqual([s["pid"] for s in stopped], [ours])
+        self.assertFalse(self.alive(ours))
+        self.assertFalse(self.listening(ours_port))
+        self.assertTrue(self.alive(theirs))
+        self.assertTrue(self.listening(their_port))
+        self.assertEqual(self.notes[-1][0], "reap")
+        self.assertEqual(self.notes[-1][1]["task"], "SHEP-1")
+
+    def test_one_that_ignores_sigterm_is_killed(self):
+        pid, port = self.server(tag="f#1", deaf=True)
+        stopped = self.reap.reap("f#1", self.wt, grace=1)
+        self.assertEqual([(s["pid"], s.get("killed")) for s in stopped], [(pid, True)])
+        self.assertFalse(self.alive(pid))
+        self.assertFalse(self.listening(port))
+
+    def test_a_process_of_a_live_terminal_is_left(self):
+        """Its own terminal still live (an agent at work): what runs from it is that terminal's, not a leftover."""
+        self.terms = [{"address": "t1", "state": "live"}]
+        pid, port = self.server(tag="f#1", terminal="t1")
+        self.assertEqual(self.reap.reap("f#1", self.wt), [])
+        self.assertTrue(self.alive(pid))
+
+    def test_an_untagged_orphan_goes_by_its_folder(self):
+        """A server whose environment can't be read (or carries no key) goes when it runs inside the task's own
+        worktree and nobody else is its parent; one elsewhere stays."""
+        inside, _ = self.server(cwd=os.path.join(self.wt, "web"))
+        os.makedirs(os.path.join(self.root, "elsewhere"))
+        outside, _ = self.server(cwd=os.path.join(self.root, "elsewhere"))
+        if self.ppid(inside) != 1:
+            self.skipTest("orphans go to a subreaper here, not pid 1")
+        stopped = self.reap.reap("f#1", self.wt)
+        self.assertEqual([s["pid"] for s in stopped], [inside])
+        self.assertFalse(self.alive(inside))
+        self.assertTrue(self.alive(outside))
+
+    def test_nothing_without_a_worktree_for_untagged_ones(self):
+        pid, _ = self.server()
+        self.assertEqual(self.reap.reap("f#1", None), [])
+        self.assertTrue(self.alive(pid))
+
+    def test_nothing_when_hc_cant_say_which_terminals_are_live(self):
+        pid, _ = self.server(tag="f#1")
+        with self.__class__.patch(self.reap, "hc_json", lambda *a: None):
+            self.assertEqual(self.reap.reap("f#1", self.wt), [])
+        self.assertTrue(self.alive(pid))
+
+    @staticmethod
+    def patch(mod, name, value):
+        from unittest import mock
+        return mock.patch.object(mod, name, value)
+
+    def test_herdrs_own_processes_are_kept(self):
+        kept = self.reap.kept
+        for argv in (["/usr/bin/python3", "/home/x/.local/bin/herdr-task", "_track", "4", "t1"], ["hc", "server"],
+                     ["/Applications/Herdr.app/Contents/MacOS/Herdr"], ["/home/x/.local/bin/herdr-core", "connect"],
+                     ["/opt/chrome", "--user-data-dir=/home/x/.local/state/shepherdr/browser/f-1"], []):
+            self.assertTrue(kept(argv), argv)
+        for argv in (["node", "server.js"], ["php", "-S", "127.0.0.1:18028"], ["npm", "run", "start"]):
+            self.assertFalse(kept(argv), argv)
+
+    def test_a_remote_lane_is_left_to_its_machine(self):
+        s = Store([{"id": 1, "title": "x", "state": "done", "mode": "worktree", "worktree": self.wt,
+                    "lane": {"machine": "vm"}, "agents": []}])
+        with self.patch(self.reap, "reap", lambda *a, **k: self.fail("reaped a remote lane here")):
+            self.assertEqual(self.reap.reap_task(s, s.data["tasks"][0], "done"), [])
+
+    def test_the_project_folder_itself_is_never_the_cwd_fallback(self):
+        s = Store([{"id": 1, "title": "x", "state": "done", "mode": "here", "worktree": self.wt, "agents": []}])
+        got = []
+        with self.patch(self.reap, "reap", lambda *a, **k: got.append(a) or []):
+            self.reap.reap_task(s, s.data["tasks"][0], "done")
+        self.assertEqual(got, [("f#1", None, "SHEP-1", "done")])
+
+
+class LaneCloses(unittest.TestCase):
+    """SHEP-10: each way a lane closes asks reap_task() once: Done with its terminals ended (the tick), rm (after
+    ending the task's own terminals, never the caller's), and its last terminal gone (the tracker)."""
+
+    def setUp(self):
+        from unittest import mock
+        sys.path.insert(0, BIN)
+        import herdr_task.automations as automations
+        import herdr_task.commands as commands
+        import herdr_task.tick as tick
+        self.mock, self.automations, self.commands, self.tick = mock, automations, commands, tick
+        self.store = Store([{"id": 1, "title": "Shop", "state": "running", "mode": "worktree", "worktree": "/wt/1", "agents": []}])
+        self.task = self.store.data["tasks"][0]
+        self.reaped, self.ran, self.live, self.helpers = [], [], [], []
+        fake_reap = lambda s, t, why: self.reaped.append((s.ref(t), why)) or [{"pid": 4242}]
+        for mod, name, value in ((tick, "reap_task", fake_reap), (commands, "reap_task", fake_reap),
+                                 (automations, "reap_task", fake_reap),
+                                 (commands, "open_store", lambda args, write=True: self.store),
+                                 (commands, "say", lambda *a: None), (commands, "run", lambda args, **k: self.ran.append(args)),
+                                 (commands, "stop_note", lambda *a, **k: None),
+                                 (commands, "live_agents", lambda key: list(self.live)),
+                                 (commands, "live_helpers", lambda key: list(self.helpers)),
+                                 (automations, "live_agents", lambda key: list(self.live)),
+                                 (automations, "live_helpers", lambda key: list(self.helpers)),
+                                 (automations, "Store", lambda loc: self.store), (automations, "locate", lambda f: {}),
+                                 (tick, "live_agents", lambda key: list(self.live)), (tick, "detail", lambda k: k)):
+            p = mock.patch.object(mod, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def args(self, **kw):
+        import argparse
+        return argparse.Namespace(id="SHEP-1", json=True, folder=None, **kw)
+
+    def test_done_reaps_once_its_terminals_are_gone(self):
+        self.task.update(state="done", done_at=1)
+        report = {}
+        self.tick.end_done(self.store, self.task, report)
+        self.assertEqual(self.reaped, [("SHEP-1", "done")])
+        self.assertEqual(report["reaped"], [{"task": "SHEP-1", "processes": [4242]}])
+
+    def test_done_waits_while_a_terminal_is_live(self):
+        import herdr_task.base as base
+        self.task.update(state="done", done_at=base.now())          # inside the grace: nothing ends yet
+        self.live = [{"address": "t1", "state": "live"}]
+        self.tick.end_done(self.store, self.task, {})
+        self.assertEqual(self.reaped, [])
+
+    def test_rm_ends_its_terminals_then_reaps(self):
+        self.live = [{"address": "t1"}, {"address": "t7"}]
+        self.helpers = [{"address": "t2"}]
+        with self.mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t7"}):   # rm run from one of its own terminals
+            self.commands.cmd_rm(self.args())
+        self.assertEqual(self.ran, [["hc", "kill", "t1"], ["hc", "kill", "t2"]])
+        self.assertEqual(self.reaped, [("SHEP-1", "rm")])
+        self.assertEqual(self.store.data["tasks"], [])
+
+    def test_the_last_terminal_gone_reaps(self):
+        args = self.args(address="t1")
+        self.automations.lane_closed(args)
+        self.assertEqual(self.reaped, [("SHEP-1", "terminal-ended")])
+
+    def test_a_terminal_gone_while_another_is_live_waits(self):
+        self.live = [{"address": "t2"}]                             # switch/resume: the new agent is already there
+        self.automations.lane_closed(self.args(address="t1"))
+        self.helpers, self.live = [{"address": "t3"}], []           # its reviewer still works
+        self.automations.lane_closed(self.args(address="t1"))
+        self.assertEqual(self.reaped, [])
+
+
 class Store:
     """Enough of herdr_task.store.Store for the commands, in memory."""
     def __init__(self, tasks):

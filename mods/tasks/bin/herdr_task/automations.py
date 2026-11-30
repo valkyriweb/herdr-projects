@@ -14,13 +14,14 @@ import time
 from .base import ENTRY, Fail, guard, hc_json, layout, now, STORE, WHERE
 from .when import parse_at
 from .settings import bare, set_task, settings_for, SET_KEYS, worker_argv, worktrees_on
-from .agents import agent_running, live_agents, starting, status_of, task_status
+from .agents import agent_running, live_agents, live_helpers, starting, status_of, task_status
 from .sessions import session_of
 from .lane import CALL, serve
 from .launch import default_space
 from .store import locate, open_store, read_list, Store, store_files
 from .queues import queue_reason
 from .archive import archive_pass
+from .reap import reap_task
 from .output import say
 from .scheduler import ensure_scheduler, script_hash
 from .commands import begin
@@ -768,6 +769,18 @@ def cmd_scheduler(args):
             os.execv(sys.executable, [sys.executable, ENTRY, "scheduler"])
 
 
+def lane_closed(args):
+    """SHEP-10: the agent's terminal is gone (hc kill, or it ended): once the task has no live terminal left,
+    what its lane left running in the background stops."""
+    try:
+        with Store(locate(args.folder)) as s:
+            t = s.find(args.id)
+        if not (live_agents(s.key(t)) or live_helpers(s.key(t))):
+            reap_task(s, t, "terminal-ended")
+    except Exception:  # noqa: BLE001 - removed meanwhile (rm closed its lane), or hc can't say: the tracker just ends
+        pass
+
+
 def cmd_track(args):
     """Background: records an agent's session while it runs."""
     seen = None
@@ -794,7 +807,10 @@ def cmd_track(args):
             time.sleep(5)
             continue
         if not k or k.get("state") != "live":
-            return ended(now())
+            ended(now())
+            if not remote:
+                lane_closed(args)
+            return
         if remote:
             # A lane on another machine: its session is there; its herdr-task calls come here.
             if (k.get("labels") or {}).get(CALL):

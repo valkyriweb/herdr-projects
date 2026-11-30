@@ -25,6 +25,7 @@ from .store import locate, read_list, Store, store_files
 from .queues import machine_hold, refresh_ext, running_count, set_hold, waiting_ext, waiting_for
 from .archive import archive_pass
 from .browsers import browser_pass
+from .reap import reap_task
 from .output import progress_clock, say
 from .commands import back_to_work, begin, merge_now, MERGE_FAILED
 from .news import news_pass, typing
@@ -393,6 +394,9 @@ def end_done(s, t, report, pressed=False):
     if not live:
         t["ended_at"] = now()
         s.dirty = True
+        stopped = reap_task(s, t, "done")
+        if stopped:
+            report.setdefault("reaped", []).append({"task": s.ref(t), "processes": [p["pid"] for p in stopped]})
         return []
     refresh_sessions(s, t, live)
     ended = []

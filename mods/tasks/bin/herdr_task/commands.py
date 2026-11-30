@@ -19,8 +19,8 @@ from .settings import (
     task_settings, worker_argv, worktrees_on,
 )
 from .agents import (
-    agent_log, agent_running, background_jobs, busy_again, detail, fit, LINE_MAX, live_agents, ready_turns, STATUSES, SUMMARY_MAX,
-    WORKING_AGAIN,
+    agent_log, agent_running, background_jobs, busy_again, detail, fit, LINE_MAX, live_agents, live_helpers, ready_turns, STATUSES,
+    SUMMARY_MAX, WORKING_AGAIN,
 )
 from .sessions import refresh_sessions
 from .github import (already_merged, checks_missing, github_unreachable, pr_for_branch, checks_since, drop_branch, expected_checks, finish, gh, github, merged_here, needs_approval, note_checks, own_work, pr_adopt, pr_open,
@@ -36,6 +36,7 @@ from .archive import unarchive
 from .output import line, minutes, say, view
 from .scheduler import ensure_scheduler
 from .proof import evidence, find_proof
+from .reap import reap_task
 from .when import when_from
 
 
@@ -936,8 +937,16 @@ def cmd_rm(args):
             if t["id"] in (o.get("after") or []):
                 o["after"] = [i for i in o["after"] if i != t["id"]]
         s.dirty = True
+    # SHEP-10: a removed task's lane closes: its terminals end (not the one running rm), then what they left running.
+    me = os.environ.get("HC_TERMINAL_ID")
+    ended = [k["address"] for k in live_agents(s.key(t)) + live_helpers(s.key(t)) if k.get("address") != me]
+    for address in ended:
+        stop_note("rm-kill", task=s.ref(t), terminal=address, by="rm")
+        run(["hc", "kill", address])
+    stopped = reap_task(s, t, "rm")
     note = f" Its worktree {t['worktree']} is still there." if t.get("worktree") and os.path.isdir(t["worktree"]) else ""
-    say(args, {"id": t["id"], "removed": True}, f"{s.ref(t)} removed.{note}")
+    note += f" Stopped {len(stopped)} process{'es' if len(stopped) != 1 else ''} it left running." if stopped else ""
+    say(args, {"id": t["id"], "removed": True, "ended": ended, "stopped": stopped}, f"{s.ref(t)} removed.{note}")
 
 
 def last_agent(t):
