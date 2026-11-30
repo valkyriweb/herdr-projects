@@ -15,7 +15,9 @@
 set -euo pipefail
 target=${1:?usage: provision-lane-host.sh <user@host> [--check]}
 mode=${2:-}
-ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
+# Same ssh as herdr-core's machine targets (hc machine ls): no ~/.ssh/config, so a desktop SSH agent that wants a
+# touch never blocks it. Extra options (an -i key, say) go in PROVISION_SSH_OPTS.
+ssh_opts=(-F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes ${PROVISION_SSH_OPTS:-})
 there() { ssh "${ssh_opts[@]}" "$target" "$@"; }
 
 check() {
