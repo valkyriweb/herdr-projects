@@ -268,6 +268,11 @@ export const secretWhere = (scope, machine, spaceName) =>
   scope === "space" ? `Space ${spaceName}` : scope === "machine" ? machine || THIS_COMPUTER : EVERYWHERE;
 
 // ---- Machines --------------------------------------------------------------------------------------------------
+// Settings > Machines' suspend_after (hours; herdr-task's suspend.py SUSPEND_AFTER_H is the default): 0 is Off.
+export const SUSPEND_HOURS = [0, 1, 2, 4, 8, 12, 24, 48];
+export const SUSPEND_AFTER = 4;
+export const hoursWord = (v) => (Number(v) ? `${Number(v)} h` : "Off");
+
 export const MACHINES = {
   heading: "When new tasks wait, on every machine",
   limits: [
@@ -277,6 +282,7 @@ export const MACHINES = {
   ],
   low: { title: "Workers run at low priority", about: "Task agents start below the Assistant and your apps, and are ended first when memory runs out." },
   cap: { title: "Memory cap per worker", about: "A worker over it is slowed down, not ended. Applies to tasks started after a change." },
+  suspend: { title: "Suspend agents waiting on you after", about: "A task's agent that has waited this long for your answer ends; your answer, or Resume, starts its session again." },
   own: { title: "Limits", about: "Same as all machines.", button: "Set its own" },
   old: { title: "Set before for its spaces", about: (names) => `${names.join(", ")}. These still apply to its spaces unless a space sets its own.` },
   home: { title: "Home Assistant", make: "Make home space" },

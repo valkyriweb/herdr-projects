@@ -972,6 +972,9 @@ def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None
 # it sat idle until someone wrote to it.
 RESUME_NUDGE = ("Shepherdr resumed your session because your agent had stopped. Carry on where you left off: check "
                 "what is already done with `herdr-task show`, then keep going with the task.")
+# SHEP-9: a suspended session resumed without the person's answer (the Resume button): they are back.
+SUSPENDED_NUDGE = ("Shepherdr ended your agent while you waited on the person, and has resumed your session now that they "
+                   "are back. If what you asked them still stands, ask it again in one line; else carry on with the task.")
 
 
 def cmd_resume(args):
@@ -987,7 +990,8 @@ def cmd_resume(args):
             t["state"] = "running"
         gone = [k["address"] for k in live_agents(s.key(t))]  # its agents' terminals, none running an agent
         back_to_work(s, t, "resumed")
-        a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=RESUME_NUDGE)
+        message = getattr(args, "message", None) or (SUSPENDED_NUDGE if t.get("suspended") else RESUME_NUDGE)
+        a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=message)
         # #1022: the old agent's terminal, its plain shell left (with the status it last reported when
         # it died mid-turn), kept counting as the task's agent: it goes, as switch ends the one it replaces.
         for address in gone:

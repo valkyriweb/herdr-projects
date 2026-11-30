@@ -59,9 +59,12 @@ def process_children():
     return _table["children"]
 
 
-def kids(pid):
+def kids(pid, fresh=False):
     """Every process under pid, from the shared process table, in the order the pgrep walk gave: each child, then
-    everything under it, then its next sibling (session_of takes the first that names a session)."""
+    everything under it, then its next sibling (session_of takes the first that names a session). fresh: the table
+    read now, not up to TABLE_FOR ago."""
+    if fresh:
+        _table["at"] = None
     children = process_children()
     out, todo, seen = [], [str(pid)], {str(pid)}
     while todo:

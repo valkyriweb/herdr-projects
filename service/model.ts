@@ -276,6 +276,8 @@ export class Model {
         summary: task.summary ?? null, details: task.details ?? null, pr: task.pr ?? null, prompt: String(task.prompt ?? "").slice(0, 500), why: p.why ?? null,
         worktree: task.worktree ?? list.folder, base: task.base ?? null, start: task.start ?? null, branch: task.branch ?? null,
         lastLog: !worker && last?.log ? { path: last.log, kind: last.agent ?? "claude" } : null,
+        // ended while it waited on the person (SHEP-9): what is written to it resumes its session with those words
+        suspended: !worker && !!task.suspended,
         // its worker's own helper agents (SHEP-54), for the task's detail
         subagents: worker ? subagentsOf(terminals as any[], worker) : [],
         // what finds its artifacts (core/task-artifacts.js): its proof, its agents' terminals while they ran, their logs

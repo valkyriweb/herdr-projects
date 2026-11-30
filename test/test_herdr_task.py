@@ -6937,3 +6937,165 @@ class LinkActions(unittest.TestCase):
         r = self.link.again("vmb", ["list"], lambda: subprocess.CompletedProcess([], *answers.pop(0)))
         self.assertEqual((r.returncode, r.stdout), (0, "[]"))
         self.assertFalse(self.link.lost(subprocess.CompletedProcess([], 1, "", "herdr-task: no such task")))
+
+
+class Suspend(unittest.TestCase):
+    """SHEP-9: a task's agent that has waited on the person past suspend_after hours ends, its MCP servers and
+    whatever else it started with it; the task keeps its session and question, and the person's answer starts
+    that same session again with the answer first. Scheduled's real store; real processes stand in for the agent."""
+    run_cmd, add, task = Scheduled.run_cmd, Scheduled.add, Scheduled.task
+
+    AGENT = (
+        "import os, signal, subprocess, sys, time\n"
+        "plain = subprocess.Popen(['sleep', '600'])\n"
+        "deaf = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)'])\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[1] == 'stubborn' else (lambda *a: os._exit(0)))\n"
+        "open(sys.argv[2] + '.tmp', 'w').write(f'{plain.pid} {deaf.pid}')\n"
+        "os.rename(sys.argv[2] + '.tmp', sys.argv[2])\n"
+        "while True: time.sleep(1)\n")
+
+    def setUp(self):
+        Scheduled.setUp(self)
+        import time
+        from unittest import mock
+        import herdr_task.agents as agents
+        import herdr_task.launch as launch
+        import herdr_task.suspend as suspend
+        self.suspend, self.launch_mod, self.mock = suspend, launch, mock
+        self.now = int(time.time() * 1000)
+        self.hc, self.pid, self.status, self.sid = [], None, "idle", "0198f2c4-5a5e-7c3a-9e51-2f3b4c5d6e7f"
+        self.add("Pick the database")
+        with self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
+            t = s.find(1)
+            t.update(state="running", started=self.now - 6 * 3600000)
+            t["agents"] = [{"address": "t5", "agent": "pi", "argv": ["pi", "--model", "anthropic/claude-opus-4-5"], "at": self.now - 6 * 3600000}]
+            s.dirty = True
+            self.key = s.key(t)
+
+        def detail(k):
+            return {"address": "t5", "state": "live", "status": {"app": "pi", "state": self.status}, "status_ms": self.now - 5 * 3600000,
+                    "foreground": {"pid": self.pid, "name": "node", "cwd": self.folder}, "labels": {"herdr.task": self.key}}
+
+        def sessions(s, t, live):
+            for a in t["agents"]:
+                if self.sid and a["address"] == "t5":
+                    a["session"] = self.sid
+
+        def quiet(verb, k):
+            self.hc.append((verb, k["address"]))
+            return subprocess.CompletedProcess([], 0, "", "")
+        for p in [mock.patch.object(suspend, "live_agents", lambda key: [{"address": "t5"}]),
+                  mock.patch.object(suspend, "detail", detail),
+                  mock.patch.object(suspend, "typing", lambda address, k=None: None),
+                  mock.patch.object(suspend, "refresh_sessions", sessions),
+                  mock.patch.object(suspend, "view", lambda s, t, live: {"why": "Which database: Postgres or SQLite?"}),
+                  mock.patch.object(suspend, "LEFT_WAIT_S", 2),
+                  mock.patch.object(agents, "own_work", lambda task, live, ready=False: False),
+                  mock.patch.object(self.tick, "quiet_hc", quiet)]:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def start_agent(self, how="polite"):
+        """The agent: not this test's child (its shell reaps it, as hc's does), with an MCP server that ends on
+        SIGTERM and one that ignores it. Returns every pid."""
+        import time
+        script, pids = os.path.join(self.tmp, "agent.py"), os.path.join(self.tmp, f"pids-{how}")
+        with open(script, "w") as f:
+            f.write(self.AGENT)
+        out = subprocess.run(["sh", "-c", f'"{sys.executable}" "{script}" {how} "{pids}" >/dev/null 2>&1 & echo $!'],
+                             stdout=subprocess.PIPE, universal_newlines=True, check=True)
+        self.pid = int(out.stdout.strip())
+        for _ in range(100):
+            if os.path.exists(pids):
+                break
+            time.sleep(0.05)
+        with open(pids) as f:
+            every = [self.pid, *map(int, f.read().split())]
+        self.addCleanup(lambda: [self.suspend.signal_all(every, __import__("signal").SIGKILL)])
+        return every
+
+    def sweep(self):
+        report = {}
+        done = self.suspend.suspend_pass(report, self.folder)
+        return done, report
+
+    def test_waiting_past_its_hours_ends_the_agent_and_every_process_it_started(self):
+        every = self.start_agent()
+        self.assertTrue(all(self.suspend.alive(p) for p in every))
+        done, report = self.sweep()
+        self.assertEqual(done, ["APP-1"], report)
+        self.assertEqual([p for p in every if self.suspend.alive(p)], [])
+        self.assertEqual(self.hc, [("kill", "t5"), ("rm", "t5")])
+        t = self.task(1)
+        self.assertEqual(t["state"], "running")
+        self.assertEqual(t["suspended"]["session"], self.sid)
+        self.assertEqual(t["suspended"]["why"], "Which database: Postgres or SQLite?")
+        self.assertEqual(t["agents"][-1]["session"], self.sid)
+        from herdr_task.agents import task_status
+        self.assertEqual(task_status(t, []), ("needs", "reply", "Suspended · Which database: Postgres or SQLite?"))
+        # Once is enough: the next pass leaves it be.
+        self.assertEqual(self.sweep()[0], [])
+
+    def test_an_agent_that_will_not_exit_is_killed(self):
+        every = self.start_agent("stubborn")
+        with self.mock.patch.object(self.suspend, "TERM_WAIT_S", 1):
+            self.assertEqual(self.sweep()[0], ["APP-1"])
+        self.assertEqual([p for p in every if self.suspend.alive(p)], [])
+
+    def test_never_a_working_agent_one_too_recent_or_one_without_its_session(self):
+        every = self.start_agent()
+        self.status = "working"
+        self.assertEqual(self.sweep()[0], [])
+        self.status = "idle"
+        self.write_settings({"everywhere": {"machine": {"suspend_after": 8}}})
+        self.assertEqual(self.sweep()[0], [])
+        self.write_settings({"everywhere": {"machine": {"suspend_after": 0}}})
+        self.assertEqual(self.sweep()[0], [])
+        self.write_settings({})
+        self.sid = None
+        done, report = self.sweep()
+        self.assertEqual(done, [])
+        self.assertEqual(report["suspend_skipped"][0]["why"], "no session to resume")
+        self.assertTrue(all(self.suspend.alive(p) for p in every))
+        self.assertNotIn("suspended", self.task(1))
+        self.assertEqual(self.hc, [])
+
+    def write_settings(self, d):
+        import herdr_task.settings as settings
+        with open(settings.SETTINGS, "w") as f:
+            json.dump(d, f)
+
+    def test_the_answer_resumes_the_same_session_with_the_answer_first(self):
+        self.start_agent()
+        self.assertEqual(self.sweep()[0], ["APP-1"])
+        ran = []
+
+        def run(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"address": "t8"}), "")
+        for p in [self.mock.patch.object(self.launch_mod, "run", run),
+                  self.mock.patch.object(self.launch_mod, "track", lambda s, t, address: None),
+                  self.mock.patch.object(self.launch_mod, "hc_json", lambda *a: None),
+                  self.mock.patch.object(self.commands, "parent_for", lambda parent, space: None)]:
+            p.start()
+            self.addCleanup(p.stop)
+        out = self.run_cmd(self.commands.cmd_resume, id="1", message="SQLite, it's a single-user tool.")
+        self.assertEqual((out["terminal"], out["resumed"]), ("t8", True))
+        hc_run = next(a for a in ran if a[:2] == ["hc", "run"])
+        t = self.task(1)
+        self.assertEqual(hc_run[hc_run.index("--cwd") + 1], t["worktree"])
+        self.assertIn(f"HERDR_BROWSER_TASK={self.key}", hc_run)
+        cmd = hc_run[hc_run.index("pi"):]
+        self.assertEqual(cmd[:6], ["pi", "--model", "anthropic/claude-opus-4-5", "--session", self.sid, "SQLite, it's a single-user tool."])
+        self.assertNotIn("suspended", t)
+        self.assertEqual(t["agents"][-1]["address"], "t8")
+
+    def test_resume_without_an_answer_asks_its_question_again(self):
+        self.start_agent()
+        self.sweep()
+        sent = []
+        self.mock.patch.object(self.commands, "start_again", lambda s, t, space, key, argv, parent=None, message=None: (
+            sent.append(message) or ({"address": "t8"}, True))).start()
+        self.addCleanup(self.mock.patch.stopall)
+        self.run_cmd(self.commands.cmd_resume, id="1")
+        self.assertEqual(sent, [self.commands.SUSPENDED_NUDGE])

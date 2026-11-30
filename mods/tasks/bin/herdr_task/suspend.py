@@ -1,0 +1,172 @@
+"""Suspended lanes (SHEP-9): a task whose agent has waited on the person past suspend_after hours
+ends that agent (a pi lane held pi and its MCP servers, about 400 MB, for days while nobody answered).
+The task keeps its question and its agent's session; commands.start_again brings the same session back
+with the person's answer (resume --message, tell, the web chat) and launch() forgets the suspension."""
+import os
+import signal
+import time
+
+from .agents import agent_running, detail, live_agents, task_status, status_word
+from .base import now, stop_note, STORE
+from .launch import resume_argv
+from .news import typing
+from .output import view
+from .sessions import kids, refresh_sessions
+from .settings import machine_option
+from .store import locate, read_list, Store, store_files
+
+SUSPEND_AFTER_H = 4            # Settings > Machines "Suspend waiting agents after" (machine_option suspend_after); 0: never
+WAITS = ("asks", "reply", "attention")
+TERM_WAIT_S = 30               # a graceful exit (pi closes its MCP servers) before SIGKILL
+LEFT_WAIT_S = 5                # what outlived its agent (an MCP server, a tool) after SIGTERM, before SIGKILL
+WHY_MAX = 120
+EVERY_MS = 5 * 60000           # how often the pass looks (each look asks hc about every running task)
+
+
+def suspend_after_ms(machine=None):
+    try:
+        h = float(machine_option("suspend_after", SUSPEND_AFTER_H, machine))
+    except (TypeError, ValueError):
+        h = SUSPEND_AFTER_H
+    return int(h * 3600000) if h > 0 else 0
+
+
+def quiet_since(k, a):
+    """When the agent last did anything: its status's last change, its log's last write."""
+    at = [k.get("status_ms") or 0, (a or {}).get("at") or 0]
+    log = (a or {}).get("log")
+    try:
+        at.append(int(os.path.getmtime(log) * 1000) if log else 0)
+    except OSError:
+        pass
+    return max(at)
+
+
+def candidate(s, t, limit):
+    """(its one worker's hc get, its agent record, needs, why) when this task may be suspended now, else None."""
+    if t.get("state") not in ("running", "ready") or t.get("suspended") or t.get("lane"):
+        return None
+    live = [detail(k) for k in live_agents(s.key(t))]
+    running = [k for k in live if agent_running(k)]
+    # One worker on this machine, no reviewer or helper of its own at work beside it.
+    if len(running) != 1 or "/" in running[0]["address"] or (running[0].get("labels") or {}).get("herdr.role") not in (None, "worker"):
+        return None
+    k = running[0]
+    if status_word(k) not in ("idle", "done", "blocked"):
+        return None
+    status, needs, _ = task_status(t, running)
+    if status != "needs" or needs not in WAITS:
+        return None
+    a = next((a for a in t.get("agents") or [] if a.get("address") == k["address"]), None)
+    if not a or now() - quiet_since(k, a) < limit:
+        return None
+    # Words the person is writing to it (its chat box or its input line) would be lost.
+    if typing(k["address"], k):
+        return None
+    return k, a, needs, view(s, t, running).get("why")
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError):
+        return True
+    return True
+
+
+def signal_all(pids, sig):
+    for p in pids:
+        try:
+            os.kill(int(p), sig)
+        except (ProcessLookupError, PermissionError, ValueError):
+            pass
+
+
+def wait_gone(pids, seconds, sleep=time.sleep):
+    end = time.time() + seconds
+    while True:
+        left = [p for p in pids if alive(p)]
+        if not left or time.time() >= end:
+            return left
+        sleep(0.25)
+
+
+def end_tree(pid, sleep=time.sleep):
+    """Ends an agent the way its terminal closing would (SIGTERM: pi, Claude Code and Codex save their session and
+    stop their MCP servers), SIGKILL only when it won't go; then whatever it left behind. Returns the pids still
+    alive after that (none, normally)."""
+    tree = [str(pid)] + kids(pid, fresh=True)
+    signal_all([pid], signal.SIGTERM)
+    if wait_gone([pid], TERM_WAIT_S, sleep):
+        signal_all([pid], signal.SIGKILL)
+        wait_gone([pid], LEFT_WAIT_S, sleep)
+    rest = [p for p in tree[1:] if alive(p)]
+    signal_all(rest, signal.SIGTERM)
+    rest = wait_gone(rest, LEFT_WAIT_S, sleep)
+    signal_all(rest, signal.SIGKILL)
+    return wait_gone(tree, LEFT_WAIT_S, sleep)
+
+
+def suspend(s, t, k, a, needs, why, report, hc=None):
+    """Ends the task's waiting agent and keeps what brings it back. False when its session isn't known (it could
+    only come back with a handoff, losing what it had in mind)."""
+    from .tick import quiet_hc
+    refresh_sessions(s, t, [k])
+    session = a.get("session")
+    if not session or not resume_argv(a.get("argv") or [], session, t.get("worktree") or s.loc["folder"]):
+        report.setdefault("suspend_skipped", []).append({"task": s.ref(t), "why": "no session to resume"})
+        return False
+    t["suspended"] = {"at": now(), "address": k["address"], "agent": a.get("agent"), "session": session,
+                      "needs": needs, "why": (why or "")[:WHY_MAX] or None}
+    s.dirty = True
+    s.save()
+    left = end_tree((k.get("foreground") or {}).get("pid"))
+    (hc or quiet_hc)("kill", k)
+    time.sleep(1)  # hc rm takes a finished terminal only
+    (hc or quiet_hc)("rm", k)
+    stop_note("suspend", task=s.ref(t), terminal=k["address"], session=session, left=left)
+    report.setdefault("suspended", []).append({"task": s.ref(t), "terminal": k["address"], "session": session, "left": left})
+    return True
+
+
+def due(folder):
+    """Once per EVERY_MS for the whole store (a tick for one folder looks at that folder only, any time)."""
+    if folder:
+        return True
+    stamp = os.path.join(STORE, ".suspend-at")
+    try:
+        if now() - int(os.path.getmtime(stamp) * 1000) < EVERY_MS:
+            return False
+    except OSError:
+        pass
+    try:
+        with open(stamp, "w"):
+            pass
+    except OSError:
+        pass
+    return True
+
+
+def suspend_pass(report, folder=None):
+    """Every task here whose agent has waited on the person past suspend_after hours: suspend()."""
+    limit = suspend_after_ms()
+    if not limit or not due(folder):
+        return []
+    out = []
+    for p in store_files(folder):
+        d = read_list(p)
+        tasks = (d or {}).get("tasks") or []
+        if not d or not os.path.isdir(d.get("folder") or "") or not any(
+                t.get("state") in ("running", "ready") and not t.get("suspended") for t in tasks):
+            continue
+        with Store(locate(d["folder"])) as s:
+            for t in s.data["tasks"]:
+                try:
+                    c = candidate(s, t, limit)
+                    if c and suspend(s, t, *c, report):
+                        out.append(s.ref(t))
+                except Exception as e:  # never stops the others
+                    report.setdefault("suspend_error", []).append(f"{s.ref(t)}: {e}")
+    return out

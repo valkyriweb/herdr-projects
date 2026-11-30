@@ -191,10 +191,24 @@ def task_status(task, live):
     # its last sentence); its process gone, the agent stopped.
     if live:
         return "needs", "reply", REASONS["reply"]
+    # Ended while it waited on the person (SHEP-9, suspend.py): still theirs to answer, its session kept.
+    if task.get("suspended"):
+        return "needs", suspended_needs(task), suspended_why(task)
     return "needs", "stopped", STOPPED
 
 
 STOPPED = "Agent stopped"
+SUSPENDED = "Suspended"
+
+
+def suspended_needs(task):
+    return "asks" if (task.get("suspended") or {}).get("needs") == "asks" else "reply"
+
+
+def suspended_why(task):
+    """As core/tasks.js suspendedWhy()."""
+    why = (task.get("suspended") or {}).get("why")
+    return f"{SUSPENDED} · {why}" if why else SUSPENDED
 OUT_OF_ROUNDS = "Out of review rounds"
 
 

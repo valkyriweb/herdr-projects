@@ -845,6 +845,7 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
         task.setdefault("reviewers", []).append(a)
         return a
     task["agents"].append(a)
+    task.pop("suspended", None)
     # A tab from before tasks had none stays with its old agent, not the task.
     task["space"] = bare(space)
     task.pop("tab", None)

@@ -185,6 +185,20 @@ function addr(v: unknown) {
   if (!ADDR.test(a)) throw new Error("bad terminal");
   return a;
 }
+/** A suspended task's answer (SHEP-9): herdr-task resume starts its agent on its session with these words first. */
+async function wakeWith(b: any) {
+  const text = str(b.text ?? "").trim();
+  if (!text) throw new Error("nothing to send");
+  if (Array.isArray(b.attachments) && b.attachments.length) throw new Error("Its agent was suspended: send the words first, the files once it is back.");
+  const { ref, folder, machine } = taskOf(b.wake);
+  const body = messageBody({ text, quote: typeof b.quote === "string" ? b.quote.slice(0, 2000) : null, tags: typeof b.tags === "string" ? b.tags : "" });
+  const r = await task(["resume", ref, "--message", body], folder, machine);
+  let out: any = null;
+  try { out = JSON.parse(r.stdout); } catch {}
+  if (r.code !== 0 || out?.error || !out?.terminal) throw new Error(out?.error || r.stderr.trim().split("\n").pop() || "Its agent didn't start.");
+  return { ok: true, at: Date.now(), terminal: out.terminal };
+}
+
 function taskOf(b: any) {
   const ref = str(b.ref, 40), folder = str(b.folder, 4096), machine = b.machine == null ? null : str(b.machine, 80);
   if (!REF.test(ref) || !folder.startsWith("/") || (machine && !MACHINE.test(machine))) throw new Error("bad task");
@@ -602,7 +616,10 @@ export async function act(hub: Hub, b: any, compat: Compat): Promise<unknown> {
     const a = chat(b.chat), r = compat.reader?.(a);
     const quoted = typeof b.reply === "string" ? r?.conv?.items?.find((x: any) => x.id === b.reply)?.text ?? null : null;
     const tags = mentionedIn(String(b.text ?? ""), compat.tasksFor(b.chat)).map((x: any) => taskTag(x, x.ref ?? `#${x.id}`)).join("");
-    b = { ...b, addr: a, quote: quoted, tags };
+    // a suspended task's worker (SHEP-9): its terminal is gone, so what is written resumes its session with those words
+    const sus = b.chat.endsWith("/worker") ? compat.taskOf(b.chat.split("/")[0]) : null;
+    const wake = sus?.suspended && hub.terminals.get(a)?.state !== "live" ? { ref: sus.ref, folder: sus.folder, machine: sus.machine } : null;
+    b = { ...b, addr: a, quote: quoted, tags, ...(wake ? { wake } : {}) };
   }
   else if ((b?.type === "stop" || b?.type === "steer") && typeof b.chat === "string") b = { ...b, addr: chat(b.chat) };
   else if (b?.type === "stop-job" && typeof b.chat === "string" && typeof b.job === "string") {
@@ -643,6 +660,7 @@ export async function act(hub: Hub, b: any, compat: Compat): Promise<unknown> {
   }
   switch (b?.type) {
     case "send": {
+      if (b.wake) return wakeWith(b);
       // one page's send asked again (its answer lost on the way, a reload, Retry): the same one, never twice
       const cid = typeof b.cid === "string" && b.cid ? b.cid.slice(0, 80) : null;
       if (!cid) return sendNow(hub, b, compat);

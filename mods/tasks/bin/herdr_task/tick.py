@@ -32,6 +32,7 @@ from .takeover import cant_go_on, takeover
 from .ghnews import main_pass, pr_deliver, pr_news
 from .scheduler import SCHEDULER
 from .revive import revive_pass
+from .suspend import suspend_pass
 from .lane import serve
 
 
@@ -670,6 +671,11 @@ def cmd_tick(args):
         news_pass(report, args.folder)
     except Exception as e:  # never stops the queue
         report["news_error"] = str(e)
+    try:
+        # After news_pass: the person heard it waits on them before its agent is suspended.
+        suspend_pass(report, args.folder)
+    except Exception as e:  # never stops the queue
+        report["suspend_error"] = str(e)
     try:
         end_done_pass(report, args.folder)
         memory_guard(report)
