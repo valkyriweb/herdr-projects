@@ -152,6 +152,14 @@ os.chmod(tool, 0o755)
 for k, v in x["config"].items():
     if v:
         git("config", k, v, cwd=mirror)
+# The folder's GitHub remote as "origin", so an agent there can fetch, push and open its pull request itself
+# (with that machine's own gh sign-in) instead of only through ready's pull back here.
+if x.get("origin"):
+    if subprocess.run(["git", "remote", "get-url", "origin"], cwd=mirror, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        git("remote", "add", "origin", x["origin"], cwd=mirror)
+    elif git("remote", "get-url", "origin", cwd=mirror) != x["origin"]:
+        git("remote", "set-url", "origin", x["origin"], cwd=mirror)
 b = x["branch"]
 if x.get("bundle"):
     try:
@@ -208,6 +216,20 @@ def _paths(s, t):
     return (f".local/share/shepherdr/lanes/{name}-{tag}.git", f".local/share/shepherdr/worktrees/{name}-{tag}/{mine}")
 
 
+GITHUB_SSH = re.compile(r"^(?:git@|ssh://git@)github\.com[:/](?P<repo>[^/]+/[^/]+?)(?:\.git)?/?$")
+
+
+def origin_url(url):
+    """The URL a lane machine should use for the folder's remote: a GitHub SSH remote as HTTPS (that machine signs
+    in with gh's credential helper, not this machine's SSH keys), an HTTP(S) one as it is, else None (a local path
+    means nothing there)."""
+    url = (url or "").strip()
+    m = GITHUB_SSH.match(url)
+    if m:
+        return f"https://github.com/{m.group('repo')}.git"
+    return url if url.startswith(("https://", "http://")) else None
+
+
 def prepare(s, t, machine):
     """Gives the machine the task's branch and a worktree of it; records t["lane"]. Raises Fail."""
     wt, branch = t["worktree"], t["branch"]
@@ -223,6 +245,10 @@ def prepare(s, t, machine):
     head = git(wt, "rev-parse", "HEAD")[1]
     have = [h for h in info.get("have") or [] if git(wt, "cat-file", "-e", h + "^{commit}")[0]]
     payload = {**base, "op": "add", "head": head, "config": {k: git(wt, "config", k)[1] for k in ("user.name", "user.email")}}
+    from .github import remote_of
+    origin = origin_url(git(wt, "remote", "get-url", remote_of(s.loc["folder"]))[1])
+    if origin:
+        payload["origin"] = origin
     if not any(git(wt, "merge-base", "--is-ancestor", head, tip)[0] for tip in have):
         fd, path = tempfile.mkstemp(suffix=".bundle")
         os.close(fd)
