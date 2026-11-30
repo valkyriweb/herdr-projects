@@ -7,7 +7,7 @@ import signal
 import time
 
 from .agents import agent_running, asking, detail, live_agents, own_work, task_status, status_word
-from .base import now, stop_note, STORE
+from .base import hc_json, now, stop_note, STORE
 from .launch import resume_argv
 from .news import typing
 from .output import view
@@ -119,10 +119,13 @@ def suspend(s, t, k, a, needs, why, report, hc=None):
     only come back with a handoff, losing what it had in mind)."""
     from .tick import quiet_hc
     refresh_sessions(s, t, [k])
-    # It may have taken up work or been written to since the pass looked: look again just before ending it.
-    k = detail(k)
-    if not agent_running(k) or not at_rest(t, k):
+    # It may have taken up work or been written to since the pass looked: look again just before ending it, and
+    # only on a fresh read of the same agent (detail() falls back to the old record when hc get fails).
+    fresh = hc_json("get", k["address"])
+    pid = (k.get("foreground") or {}).get("pid")
+    if not fresh or (fresh.get("foreground") or {}).get("pid") != pid or not agent_running(fresh) or not at_rest(t, fresh):
         return False
+    k = fresh
     session = a.get("session")
     if not session or not resume_argv(a.get("argv") or [], session, t.get("worktree") or s.loc["folder"]):
         report.setdefault("suspend_skipped", []).append({"task": s.ref(t), "why": "no session to resume"})

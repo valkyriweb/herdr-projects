@@ -267,11 +267,13 @@ def cmd_show(args):
 def begin(s, t, argv, space, parent=None):
     """Starts the task's first agent. Returns its record."""
     # A suspended task (SHEP-9) started, now or from its queue: its own session back, not its brief from scratch.
+    # Its queue is left as it was until the agent is up: a failed launch is tried again by the next tick.
     if t.get("suspended"):
+        a = start_again(s, t, space, parent=parent, nudge=SUSPENDED_NUDGE)[0]
         t["state"] = "running"
         for k in ("queue", "queued_at", "held", "scheduled_for"):
             t.pop(k, None)
-        return start_again(s, t, space, parent=parent, nudge=SUSPENDED_NUDGE)[0]
+        return a
     t["state"], t["started"] = "running", now()
     # Its brief teaches `reviewed`: ready waits for a review of its final commit (review_refusal).
     t["review_gate"] = True

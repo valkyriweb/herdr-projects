@@ -6967,7 +6967,7 @@ class Suspend(unittest.TestCase):
         import herdr_task.suspend as suspend
         self.suspend, self.launch_mod, self.mock = suspend, launch, mock
         self.now = int(time.time() * 1000)
-        self.hc, self.pid, self.status, self.sid, self.own = [], None, "idle", "0198f2c4-5a5e-7c3a-9e51-2f3b4c5d6e7f", False
+        self.hc, self.pid, self.status, self.sid, self.own, self.fresh = [], None, "idle", "0198f2c4-5a5e-7c3a-9e51-2f3b4c5d6e7f", False, True
         self.add("Pick the database")
         with self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
             t = s.find(1)
@@ -6990,6 +6990,7 @@ class Suspend(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, "", "")
         for p in [mock.patch.object(suspend, "live_agents", lambda key: [{"address": "t5"}]),
                   mock.patch.object(suspend, "detail", detail),
+                  mock.patch.object(suspend, "hc_json", lambda verb, address: self.fresh and detail({"address": address}), create=True),
                   mock.patch.object(suspend, "typing", lambda address, k=None: None),
                   mock.patch.object(suspend, "refresh_sessions", sessions),
                   mock.patch.object(suspend, "view", lambda s, t, live: {"why": "Which database: Postgres or SQLite?"}),
@@ -7088,6 +7089,11 @@ class Suspend(unittest.TestCase):
             self.status = "working"
         with self.mock.patch.object(self.suspend, "refresh_sessions", busy):
             self.assertEqual(self.sweep()[0], [])
+        self.status = "idle"
+        # No fresh read of it (hc get failed): the old record says nothing about now.
+        self.fresh = False
+        self.assertEqual(self.sweep()[0], [])
+        self.fresh = True
         self.assertTrue(all(self.suspend.alive(p) for p in every))
         self.assertNotIn("suspended", self.task(1))
         self.assertEqual(self.hc, [])
@@ -7127,6 +7133,22 @@ class Suspend(unittest.TestCase):
         cmd = hc_run[hc_run.index("pi"):]
         self.assertEqual(cmd[:6], ["pi", "--model", "anthropic/claude-opus-4-5", "--session", self.sid, self.commands.SUSPENDED_NUDGE])
         self.assertNotIn("suspended", self.task(1))
+
+    def test_a_suspended_task_that_fails_to_start_from_its_queue_stays_queued(self):
+        self.start_agent()
+        self.assertEqual(self.sweep()[0], ["APP-1"])
+        plan = {"argv": ["pi"], "space": "sp1", "parent": None}
+
+        def fails(*a, **kw):
+            raise self.commands.Fail("hc run failed")
+        with self.mock.patch.object(self.commands, "start_again", fails), \
+                self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
+            t = s.find(1)
+            t.update(state="queued", queue=plan, queued_at=self.now)
+            with self.assertRaises(self.commands.Fail):
+                self.real_begin(s, t, ["pi"], "sp1")
+            self.assertEqual((t["state"], t["queue"]), ("queued", plan))
+            self.assertIn("suspended", t)
 
     def test_the_answer_resumes_the_same_session_with_the_answer_first(self):
         self.start_agent()
