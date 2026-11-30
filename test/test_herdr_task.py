@@ -4063,7 +4063,7 @@ class LaneServersStop(unittest.TestCase):
         tick.lane_close_pass(report)                               # hc ls of each task: no live terminal left
         self.assertEqual(report["reaped"][0], {"task": "SHEP-1", "processes": [ours[0]]})
         self.assert_closed(ours, theirs)
-        self.assertGreater(store.data["tasks"][0]["reaped_at"], 1000)
+        self.assertEqual(store.data["tasks"][0]["reaped_at"], 1000)               # the start it was checked for
 
     def test_closeout_through_done(self):
         tick, _, store, ours, theirs, _ = self.closeout()
@@ -4177,6 +4177,16 @@ class LaneCloses(unittest.TestCase):
         self.task["agents"].append({"address": "t3", "at": self.task["reaped_at"] + 1})   # started again
         self.tick.lane_close_pass({})
         self.assertEqual(len(self.reaped), 2)
+
+    def test_a_lane_started_again_during_the_pass_waits_for_the_next_tick(self):
+        """hc's answer was for the lane as it was: a start since (before the list's lock) is not stamped clean."""
+        def restarted():
+            self.task["agents"].append({"address": "t5", "at": 2000})
+            return ({"f#1"}, [])
+        with self.mock.patch.object(self.tick, "leftovers", restarted):
+            self.tick.lane_close_pass({})
+        self.assertEqual(self.reaped, [])
+        self.assertNotIn("reaped_at", self.task)
 
     def test_the_tick_waits_while_any_terminal_of_the_task_is_live(self):
         self.listed = {"terminals": [{"address": "t2", "state": "live"}]}     # its reviewer still works

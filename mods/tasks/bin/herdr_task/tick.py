@@ -464,14 +464,16 @@ def lane_close_pass(report, folder=None):
         return
     live = {k.get("address") for k in terms.get("terminals") or [] if k.get("state") == "live"}
     ended = lambda t: due(t) and not live & {a.get("address") for a in (t.get("agents") or []) + (t.get("reviewers") or [])}
-    lists = [d for d in lists if any(ended(t) for t in d.get("tasks") or [])]
-    found = leftovers() if lists else None
+    # Each lane as read with hc's answer: one started again since (a new agent's `at`) waits for the next tick.
+    checked = [(d["folder"], {t["id"]: lane_started(t) for t in d.get("tasks") or [] if ended(t)}) for d in lists]
+    checked = [(f, gens) for f, gens in checked if gens]
+    found = leftovers() if checked else None
     if found is None:
         return
-    for d in lists:
-        with Store(locate(d["folder"])) as s:
+    for f, gens in checked:
+        with Store(locate(f)) as s:
             for t in s.data["tasks"]:
-                if not ended(t):
+                if gens.get(t["id"]) != lane_started(t) or not due(t):
                     continue
                 if may_have_left(s, t, found):
                     listed = hc_json("ls", "--label", f"herdr.task={s.key(t)}")
@@ -480,7 +482,7 @@ def lane_close_pass(report, folder=None):
                 stopped = reap_task(s, t, "lane-closed", found)
                 if stopped is None:
                     continue
-                t["reaped_at"] = now()
+                t["reaped_at"] = gens[t["id"]]
                 s.dirty = True
                 if stopped:
                     report.setdefault("reaped", []).append({"task": s.ref(t), "processes": [p["pid"] for p in stopped]})
