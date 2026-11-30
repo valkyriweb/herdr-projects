@@ -25,6 +25,7 @@ from .store import locate, read_list, Store, store_files
 from .queues import machine_hold, refresh_ext, running_count, set_hold, waiting_ext, waiting_for
 from .archive import archive_pass
 from .browsers import browser_pass
+from .reap import leftovers, may_have_left, reap_task
 from .output import progress_clock, say
 from .commands import back_to_work, begin, merge_now, MERGE_FAILED
 from .news import news_pass, typing
@@ -391,8 +392,14 @@ def end_done(s, t, report, pressed=False):
     live = [detail(k) for k in live_agents(s.key(t))]
     live = [k for k in live if k.get("address") != me and (k.get("labels") or {}).get("herdr.role") != "coordinator"]
     if not live:
+        # SHEP-10: what its lane left running in the background stops too; looked at again while hc or ps can't say.
+        stopped = reap_task(s, t, "done")
+        if stopped is None:
+            return []
         t["ended_at"] = now()
         s.dirty = True
+        if stopped:
+            report.setdefault("reaped", []).append({"task": s.ref(t), "processes": [p["pid"] for p in stopped]})
         return []
     refresh_sessions(s, t, live)
     ended = []
@@ -433,6 +440,52 @@ def end_done_pass(report, folder=None, pressed=False):
         for k in ended:
             quiet_hc("rm", k)
     return [k["address"] for k in ended]
+
+
+def lane_started(t):
+    """When its last agent or helper started (ms)."""
+    return max([a.get("at") or 0 for a in (t.get("agents") or []) + (t.get("reviewers") or [])] or [0])
+
+
+def lane_close_pass(report, folder=None):
+    """SHEP-10: a task (Done or not) whose terminals have all ended (killed, exited, its reviewer closed after
+    its worker) stops what its lane left running in the background (reap_task()), once per agent start. One hc
+    ls passes over lanes with a terminal it knows still live; for the rest what runs is read once (leftovers()),
+    and hc is asked by label (a worker's own helpers are labelled, not recorded) only about a lane something
+    running may be left from."""
+    due = lambda t: lane_started(t) > (t.get("reaped_at") or 0)
+    lists = []
+    for p in store_files(folder):
+        d = read_list(p)
+        if d and os.path.isdir(d.get("folder") or "") and any(due(t) for t in d.get("tasks") or []):
+            lists.append(d)
+    terms = hc_json("ls") if lists else None
+    if terms is None:
+        return
+    live = {k.get("address") for k in terms.get("terminals") or [] if k.get("state") == "live"}
+    ended = lambda t: due(t) and not live & {a.get("address") for a in (t.get("agents") or []) + (t.get("reviewers") or [])}
+    # Each lane as read with hc's answer: one started again since (a new agent's `at`) waits for the next tick.
+    checked = [(d["folder"], {t["id"]: lane_started(t) for t in d.get("tasks") or [] if ended(t)}) for d in lists]
+    checked = [(f, gens) for f, gens in checked if gens]
+    found = leftovers() if checked else None
+    if found is None:
+        return
+    for f, gens in checked:
+        with Store(locate(f)) as s:
+            for t in s.data["tasks"]:
+                if gens.get(t["id"]) != lane_started(t) or not due(t):
+                    continue
+                if may_have_left(s, t, found):
+                    listed = hc_json("ls", "--label", f"herdr.task={s.key(t)}")
+                    if listed is None or any(k.get("state") == "live" for k in listed.get("terminals") or []):
+                        continue
+                stopped = reap_task(s, t, "lane-closed", found)
+                if stopped is None:
+                    continue
+                t["reaped_at"] = gens[t["id"]]
+                s.dirty = True
+                if stopped:
+                    report.setdefault("reaped", []).append({"task": s.ref(t), "processes": [p["pid"] for p in stopped]})
 
 
 def quiet_hc(verb, k):
@@ -675,6 +728,10 @@ def cmd_tick(args):
         memory_guard(report)
     except Exception as e:  # never stops the queue
         report["ended_error"] = str(e)
+    try:
+        lane_close_pass(report, args.folder)
+    except Exception as e:  # never stops the queue
+        report["lane_close_error"] = str(e)
     try:
         lost_logs_pass(report, args.folder)
     except Exception as e:  # never stops the queue
