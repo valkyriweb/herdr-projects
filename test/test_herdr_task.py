@@ -4642,6 +4642,24 @@ class MachineHoldFollowsSettings(unittest.TestCase):
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
 
 
+class InstalledDiskStartLimits(unittest.TestCase):
+    def test_percent_cap_and_free_space_floor(self):
+        sys.path.insert(0, BIN)
+        from herdr_task.machine import hold_reason
+
+        for disk, free, limits, expected in (
+            (97, 35, None, None),
+            (97, 35, {"start_disk": 90}, None),
+            (98, 35, None, "disk has 35 GiB free"),
+            (84, 24, None, "disk has 24 GiB free"),
+            (96, 25, None, None),
+        ):
+            with self.subTest(disk=disk, free=free, limits=limits):
+                health = {"memory": 40, "load": 0.1, "cores": 4, "disk": disk,
+                          "disks": [{"pct": disk, "free_gb": free}]}
+                self.assertEqual(hold_reason(health, limits), expected)
+
+
 class MacMemoryIsWhatMacOSCallsFree(unittest.TestCase):
     """SHEP-199 / GitHub #922: on a Mac the memory hold reads macOS's own free share
     (kern.memorystatus_level, the figure memory_pressure prints), not a sum of vm_stat pages that

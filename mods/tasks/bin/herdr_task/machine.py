@@ -22,11 +22,12 @@ import time
 HOME = os.path.expanduser("~")
 MAC = sys.platform == "darwin"
 
-# New tasks wait while the 1-minute load is over this many times the cores, or memory or the
-# fullest disk (home, /tmp) is over this share (%): Shepherdr's start limits, and its disk alert.
-HOLD = {"start_load": 1.0, "start_memory": 80, "start_disk": 90}
+# New tasks wait while the 1-minute load is over this many times the cores, memory is over this
+# share (%), or a disk (home, /tmp) is over this share (%) or has under this many GiB free:
+# Shepherdr's start limits, and its disk alert.
+HOLD = {"start_load": 1.0, "start_memory": 80, "start_disk": 97, "start_disk_free": 25}
 # Past these the sidebar's meter turns red (Shepherdr's alert limits).
-ALERT = {"load": 1.5, "memory": 90, "disk": 90}
+ALERT = {"load": 1.5, "memory": 90, "disk": 97, "disk_free": 25}
 
 
 # ---- health -------------------------------------------------------------------------------------
@@ -117,8 +118,18 @@ def hold_reason(h, limits=None):
         return "memory is %d%% full" % h["memory"]
     if lim["start_load"] is not None and h["load"] > lim["start_load"] * h["cores"]:
         return "CPU is %d%% busy" % h["cpu"]
-    if lim["start_disk"] is not None and h["disk"] > lim["start_disk"]:
-        return "disk is %d%% full" % h["disk"]
+    disks = h.get("disks") or []
+    free = min(d["free_gb"] for d in disks) if disks else None
+    free_lim, pct_lim = lim["start_disk_free"], lim["start_disk"]
+    under = free_lim is not None and free is not None and free < free_lim
+    # A stale --hold / machine-hold.json still sends start_disk: 90 with no free floor.
+    # When the floor is in effect and still has room, only a cap at or above the
+    # default (97) may hold on percent alone.
+    if not under and free_lim is not None and free is not None and pct_lim is not None:
+        pct_lim = max(pct_lim, HOLD["start_disk"])
+    over = pct_lim is not None and h["disk"] > pct_lim
+    if over or under:
+        return "disk has %d GiB free" % free if free is not None else "disk is %d%% full" % h["disk"]
     return None
 
 
