@@ -2345,6 +2345,27 @@ class DoneWorktreesGo(unittest.TestCase):
         self.assertFalse(tree.exists())
         self.assertEqual(self.git(self.main, "rev-parse", "refs/heads/task/1"), self.task["own"])
 
+    def test_mount_appearing_during_preflight_keeps_worktree(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        tree = Path(self.task["worktree"])
+        (tree / "dist").mkdir()
+        (tree / "dist" / "output").write_text("keep")
+        with patch.object(self.cleanup, "mounted_below", side_effect=[False, True]):
+            row = self.cleanup.finished_worktree(self.store, self.task, apply=True)
+        self.assertIn("mount", row["why"])
+        self.assertTrue((tree / "dist" / "output").exists())
+
+    def test_linux_mount_table_detects_same_device_mount_with_spaces(self):
+        from pathlib import Path
+        from unittest.mock import mock_open, patch
+        mount = r"98 60 8:1 /elsewhere /repo/build\040tree/dist rw - ext4 /dev/sda1 rw"
+        with patch.object(self.cleanup.sys, "platform", "linux"), \
+                patch.object(self.cleanup, "open", mock_open(read_data=mount), create=True):
+            self.assertTrue(self.cleanup.mounted_below(Path("/repo/build tree")))
+            self.assertFalse(self.cleanup.mounted_below(Path("/repo/build")))
+
     def test_protected_worktrees_and_lanes_are_never_removed(self):
         from unittest.mock import patch
         tree = self.task["worktree"]

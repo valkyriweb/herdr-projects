@@ -689,18 +689,20 @@ def cleanup_preview(folder=None, *, show_skips=False):
         data = read_list(path)
         if not data or not os.path.isdir(data.get("folder") or ""):
             continue
-        with Store(locate(data["folder"]), write=False) as s:
-            for task in s.data["tasks"]:
-                wt = task.get("worktree")
-                if not wt or not os.path.lexists(wt):
-                    continue
-                seen.add(os.path.realpath(wt))
-                if task.get("state") == "done" and (task.get("merged") or task.get("nothing_to_merge")):
-                    if show_skips or tidy_due(task):
-                        rows.append(finished_worktree(s, task))
-                elif show_skips:
-                    rows.append({"task": s.ref(task), "path": wt, "decision": "kept",
-                                 "why": "not verified as a finished task with its work saved"})
+        # Task files are replaced atomically. Use the snapshot without opening a store lock.
+        s = Store(locate(data["folder"]), write=False)
+        s.data = data
+        for task in s.data["tasks"]:
+            wt = task.get("worktree")
+            if not wt or not os.path.lexists(wt):
+                continue
+            seen.add(os.path.realpath(wt))
+            if task.get("state") == "done" and (task.get("merged") or task.get("nothing_to_merge")):
+                if show_skips or tidy_due(task):
+                    rows.append(finished_worktree(s, task))
+            elif show_skips:
+                rows.append({"task": s.ref(task), "path": wt, "decision": "kept",
+                             "why": "not verified as a finished task with its work saved"})
     if show_skips:
         root = Path(WORKTREES)
         repositories = [root / Path(folder).resolve().name] if folder else sorted(root.glob("*"))

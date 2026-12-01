@@ -6,6 +6,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 
 from .base import HOME, WORKTREES, hc_json, now
@@ -14,6 +15,8 @@ CACHES = frozenset(("target", "node_modules", ".venv", "dist", ".next", ".turbo"
                     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vite", ".svelte-kit"))
 PROTECTED = re.compile(r"(?<![a-z0-9])(ve-12|t1qs|t1rq|t1rr|t1rt|t1s1)(?![a-z0-9])|(?:^|/)lue-t-", re.I)
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+LEGACY_PROTECTED = ("vera", "lue-async-ask-tui", "agent-relay", "skillbox_", "centaur-wt", "harness", "vanilla", "orbstack")
+PI_PATH = re.compile(r"(^|[/_-])(my-pi|pii?|pi-[^/]*)(/|$)", re.I)
 AUDIT_END_MS = 1794441600000  # 12 Nov 2026 UTC; older M2 worktrees may be on the 11 Nov hold.
 
 
@@ -47,8 +50,14 @@ def inside(path, tree):
 
 def protected(s, task):
     agents = (task.get("agents") or []) + (task.get("reviewers") or [])
-    return any(PROTECTED.search(str(value or "")) for value in (
-        s.ref(task), task.get("worktree"), task.get("branch"), *(a.get("address") for a in agents)))
+    if any(PROTECTED.search(str(value or "")) for value in (
+            s.ref(task), task.get("worktree"), task.get("branch"), *(a.get("address") for a in agents))):
+        return True
+    for path in (s.loc["folder"], task["worktree"]):
+        name = str(path).removeprefix(HOME + os.sep).lower()
+        if name.startswith(".pi/") or PI_PATH.search(name) or any(word in name for word in LEGACY_PROTECTED):
+            return True
+    return False
 
 
 def idle(tree, key, task):
@@ -117,11 +126,24 @@ def cache_entries(tree):
     return sorted(caches)
 
 
+def mounted_below(tree):
+    if sys.platform != "linux":
+        return False
+    # ismount cannot spot bind mounts on the same filesystem. mountinfo can.
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as mounts:
+        for line in mounts:
+            path = line.split()[4]
+            path = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), path)
+            if path == str(tree) or path.startswith(str(tree) + os.sep):
+                return True
+    return False
+
+
 def footprint(tree):
     """Reject mounts and nested repos; count allocated bytes without following links."""
     root = tree.lstat()
-    if os.path.ismount(tree):
-        raise Keep("the worktree is a mount")
+    if os.path.ismount(tree) or mounted_below(tree):
+        raise Keep("the worktree is or contains a mount")
     size = root.st_blocks * 512
 
     def failed(exc):
@@ -206,6 +228,9 @@ def finished_worktree(s, task, *, apply=False):
                 idle(tree, s.key(task), task)
                 if cache_entries(tree) != caches:
                     raise Keep("files changed while checking the worktree")
+                if checked(tree, "stash", "list", "--format=%H"):
+                    raise Keep("the repository has a stash")
+                size = footprint(tree)
                 result = git_command(main, "-c", f"core.excludesFile={excludes.name}", "worktree", "remove", str(tree))
                 if result.returncode or os.path.lexists(tree):
                     raise Keep("git worktree remove refused; inspect Git's worktree list and status")
