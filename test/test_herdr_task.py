@@ -818,7 +818,7 @@ def home_round(home, machines_mod, world, here, store, cfg=None, at=None, down=(
 def home_world(mini_links_laptop=True):
     """Two Macs with a window each: the laptop links to the mini (the hub, which the VM links to as
     well); the mini links back unless told not to. Each has one task's news and a full disk."""
-    disk = {"cpu": 5, "load": 0.1, "cores": 8, "memory": 20, "disk": 97, "disks": []}
+    disk = {"cpu": 5, "load": 0.1, "cores": 8, "memory": 20, "disk": 98, "disks": []}
     news = lambda task: [{"to": "t9", "space": "sp-shop", "folder": "~/shop",
                           "lines": [f'<herdr-news task="{task}" event="ready">{task} is ready</herdr-news>']}]
     return {"mini": {"core": "c-mini", "window": True, "links": ["laptop"] if mini_links_laptop else [], "linked_by": 2,
@@ -857,7 +857,7 @@ class HomeLead(unittest.TestCase):
         ov = self.overview(mini)
         self.assertEqual({to for to, _ in ov}, {"t1"})
         self.assertEqual(sorted(l.split(">", 1)[1].split("<")[0] for _, l in ov),
-                         ["Machine laptop: Disk crossed its alert limit (Disk 97%)", "laptop · ~/shop: SHOP-2 is ready", "~/shop: SHOP-1 is ready"])
+                         ["Machine laptop: Disk crossed its alert limit (Disk 98%)", "laptop · ~/shop: SHOP-2 is ready", "~/shop: SHOP-1 is ready"])
         self.assertEqual(self.overview(laptop), [], "the laptop sent the overview too")
         # Health: each window tells its own home Assistant, never the other's.
         health = lambda sent: [to for to, l in sent if l.startswith("<herdr-health")]
@@ -873,7 +873,7 @@ class HomeLead(unittest.TestCase):
         ov = self.overview(laptop)
         self.assertEqual({to for to, _ in ov}, {"mini/t1"})
         self.assertEqual(sorted(l.split(">", 1)[1].split("<")[0] for _, l in ov),
-                         ["Machine laptop: Disk crossed its alert limit (Disk 97%)", "laptop · ~/shop: SHOP-2 is ready"])
+                         ["Machine laptop: Disk crossed its alert limit (Disk 98%)", "laptop · ~/shop: SHOP-2 is ready"])
         self.assertTrue(all('machine="laptop"' in l for _, l in ov))
 
     def test_a_lone_window_leads(self):
