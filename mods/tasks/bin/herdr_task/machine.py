@@ -67,11 +67,11 @@ def _memory():
     return total, max(0, total - free) if total else 0
 
 
-def _disks():
+def _disks(paths=None, percent=round):
     """Home and /tmp, once each when they're one disk: % full as df counts it (used over what an
     ordinary user could have)."""
     out, seen = [], set()
-    for path in (HOME, "/tmp"):
+    for path in paths if paths is not None else (HOME, "/tmp"):
         try:
             st, dev = os.statvfs(path), os.stat(path).st_dev
         except OSError:
@@ -83,7 +83,7 @@ def _disks():
         avail = st.f_bavail * st.f_frsize
         if used + avail <= 0:
             continue
-        out.append({"path": "home" if path == HOME else path, "pct": round(used * 100 / (used + avail)),
+        out.append({"path": "home" if path == HOME else path, "pct": percent(used * 100 / (used + avail)),
                     "free_gb": round(avail / 2 ** 30)})
     return out
 

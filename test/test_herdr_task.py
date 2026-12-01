@@ -2191,10 +2191,11 @@ class DoneWorktreesGo(unittest.TestCase):
         sys.path.insert(0, BIN)
         import herdr_task.github as github
         import herdr_task.tick as tick
-        self.github, self.tick = github, tick
-        self.root = tempfile.mkdtemp()
+        from herdr_task import worktree_cleanup as cleanup
+        self.github, self.tick, self.cleanup = github, tick, cleanup
+        self.root = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.main, wt = os.path.join(self.root, "repo"), os.path.join(self.root, "wt")
+        self.main, wt = os.path.join(self.root, "repo"), os.path.join(self.root, "trees", "repo", "wt")
         self.git(self.root, "init", "-q", "-b", "main", self.main)
         for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
             self.git(self.main, "config", k, v)
@@ -2202,28 +2203,31 @@ class DoneWorktreesGo(unittest.TestCase):
         self.git(self.main, "worktree", "add", "-q", "-b", "task/1", wt, "HEAD")
         self.git(wt, "commit", "-q", "--allow-empty", "-m", "reactions")
         self.git(self.main, "merge", "-q", "--ff-only", "task/1")
+        origin = os.path.join(self.root, "origin.git")
+        self.git(self.root, "init", "-q", "--bare", origin)
+        self.git(self.main, "remote", "add", "origin", origin)
+        self.git(self.main, "push", "-q", "origin", "main")
+        self.clock = github.now() + 100
         self.live, self.others = [], []  # the task's live terminals; every live terminal (hc ls)
         self.store = Store([{"id": 1, "title": "Reactions", "state": "running", "mode": "worktree", "worktree": wt,
-                             "branch": "task/1", "base": "main", "merged": True, "agents": []}])
+                             "branch": "task/1", "base": "main", "merged": True, "agents": [], "own": self.git(wt, "rev-parse", "HEAD")}])
         self.store.loc["folder"] = self.main
         self.task = self.store.data["tasks"][0]
-        self.cleanup_calls = []
-        real_run = github.run
+        self.process_cwd = self.root
+        real_run = subprocess.run
 
         def run(args, **kwargs):
-            if args[0] != os.path.join(github.HOME, "Projects", "agent-scripts", "scripts", "agent-cleanup"):
-                return real_run(args, **kwargs)
-            self.cleanup_calls.append(args[1:])
-            self.assertEqual(args[1:], ["close", "--path", wt, "--apply"])
-            if self.git(wt, "status", "--porcelain", "--untracked-files=all"):
-                return subprocess.CompletedProcess(args, 0, "flag: dirty or untracked", "")
-            self.git(self.main, "worktree", "remove", wt)
-            return subprocess.CompletedProcess(args, 0, "remove: guards-passed", "")
+            if args[0] == "lsof":
+                return subprocess.CompletedProcess(args, 0, b"n" + os.fsencode(self.process_cwd) + b"\0", b"")
+            return real_run(args, **kwargs)
 
         live = lambda key: list(self.live)
-        for mod, name, value in ((github, "run", run), (github, "live_agents", live), (github, "live_helpers", lambda key: []),
+        for mod, name, value in ((cleanup, "WORKTREES", os.path.join(self.root, "trees")), (cleanup, "AUDIT_END_MS", 0),
+                                 (cleanup.subprocess, "run", run), (cleanup, "now", lambda: self.clock),
+                                 (github, "now", lambda: self.clock), (tick, "now", lambda: self.clock),
+                                 (github, "live_agents", live), (github, "live_helpers", lambda key: []),
                                  (github, "detail", lambda k: k),
-                                 (github, "hc_json", lambda *a: {"terminals": self.live + self.others}),
+                                 (cleanup, "hc_json", lambda *a: {"terminals": self.live + self.others}),
                                  (tick, "live_agents", live), (tick, "detail", lambda k: k),
                                  (tick, "refresh_sessions", lambda *a: None), (tick, "quiet_hc", self.end),
                                  (tick, "reap_task", lambda s, t, why: []),   # SHEP-10's own tests: LaneServersStop
@@ -2247,9 +2251,7 @@ class DoneWorktreesGo(unittest.TestCase):
                       "labels": {"herdr.role": "worker"}}]
 
     def later(self, ms):
-        for k in ("done_at", "ended_at", "worktree_kept"):
-            if self.task.get(k):
-                self.task[k] -= ms
+        self.clock += ms
 
     def pass_(self):
         report = {}
@@ -2266,17 +2268,16 @@ class DoneWorktreesGo(unittest.TestCase):
         report = self.pass_()                                    # nothing left of it: its worktree goes
         self.assertFalse(os.path.isdir(self.task["worktree"]))
         self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
-        self.assertEqual(len(self.cleanup_calls), 1)
-        self.assertEqual(report["worktrees_removed"], [{"task": "SHEP-1", "path": self.task["worktree"]}])
+        self.assertEqual(report["worktrees_removed"][0]["path"], self.task["worktree"])
         self.assertEqual(self.pass_(), {})                       # then never looked at again
 
     def test_a_leftover_from_before_goes_on_the_next_pass(self):
-        self.task.update(state="done", done_at=1000, ended_at=2000)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         self.pass_()
         self.assertFalse(os.path.isdir(self.task["worktree"]))
 
     def test_uncommitted_work_keeps_it(self):
-        self.task.update(state="done", done_at=1000, ended_at=2000)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         with open(os.path.join(self.task["worktree"], "a.txt"), "w") as f:
             f.write("x")
         self.git(self.task["worktree"], "add", "a.txt")
@@ -2291,7 +2292,7 @@ class DoneWorktreesGo(unittest.TestCase):
         self.assertFalse(os.path.isdir(self.task["worktree"]))
 
     def test_cleanup_refusal_is_reported_and_keeps_untracked_files(self):
-        self.task.update(state="done", done_at=1000, ended_at=2000)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         path = os.path.join(self.task["worktree"], "draft.txt")
         with open(path, "w") as draft:
             draft.write("unfinished")
@@ -2299,7 +2300,6 @@ class DoneWorktreesGo(unittest.TestCase):
         with open(path) as draft:
             self.assertEqual(draft.read(), "unfinished")
         self.assertIn("untracked", report["worktrees_kept"][0]["why"])
-        self.assertEqual(len(self.cleanup_calls), 1)
 
     def test_a_green_external_merge_accepts_but_guarded_tidy_keeps_its_draft(self):
         from unittest.mock import patch
@@ -2318,27 +2318,65 @@ class DoneWorktreesGo(unittest.TestCase):
             self.tick.facts(self.store, self.task, report)
         self.assertEqual((self.task["state"], report["done"]), ("done", [1]))
         self.assertIn("untracked", self.task["worktree_kept_why"])
-        self.assertEqual(self.cleanup_calls, [["close", "--path", wt, "--apply"]])
         self.assertEqual(self.git(self.main, "rev-parse", "refs/heads/task/1"), head)
         with open(path) as draft:
             self.assertEqual(draft.read(), "unfinished")
 
-    def test_missing_cleanup_does_not_fall_back_to_git(self):
-        from unittest.mock import patch
-        with patch.object(self.github, "run", side_effect=FileNotFoundError("agent-cleanup")):
-            self.assertFalse(self.github.remove_worktree(self.store, self.task))
+    def test_unverified_origin_keeps_it(self):
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        self.git(self.main, "remote", "remove", "origin")
+        self.assertFalse(self.github.remove_worktree(self.store, self.task))
         self.assertTrue(os.path.isdir(self.task["worktree"]))
-        self.assertIn("cannot run agent-cleanup", self.task["worktree_kept_why"])
+        self.assertIn("git ls-remote", self.task["worktree_kept_why"])
+
+    def test_preview_and_remove_allowed_caches_but_keep_branch(self):
+        from pathlib import Path
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        tree = Path(self.task["worktree"])
+        for name in ("target", "node_modules", ".venv", "dist", ".next", ".turbo"):
+            (tree / name).mkdir()
+            (tree / name / "cache").write_text("regenerable")
+        row = self.cleanup.finished_worktree(self.store, self.task)
+        self.assertEqual(row["decision"], "would remove", row)
+        self.assertEqual(row["caches"], [".next", ".turbo", ".venv", "dist", "node_modules", "target"])
+        self.assertTrue((tree / "node_modules/cache").exists())
+        self.assertGreater(row["bytes"], 0)
+        self.assertEqual(self.pass_()["worktrees_removed"][0]["caches"], row["caches"])
+        self.assertFalse(tree.exists())
+        self.assertEqual(self.git(self.main, "rev-parse", "refs/heads/task/1"), self.task["own"])
+
+    def test_protected_worktrees_and_lanes_are_never_removed(self):
+        from unittest.mock import patch
+        tree = self.task["worktree"]
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        for ref in ("VE-12", "lue-t-audit", "vox/t1qs", "vox/t1rq", "vox/t1rr", "vox/t1rt", "vox/t1s1"):
+            with patch.object(self.store, "ref", return_value=ref):
+                row = self.cleanup.finished_worktree(self.store, self.task, apply=True)
+            self.assertEqual(row["decision"], "kept", row)
+            self.assertIn("protected", row["why"])
+        for state in ("running", "blocked"):
+            self.task["state"] = state
+            self.assertEqual(self.cleanup.finished_worktree(self.store, self.task, apply=True)["decision"], "kept")
+        self.assertTrue(os.path.isdir(tree))
+
+    def test_process_folder_or_task_label_keeps_tree(self):
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        self.process_cwd = self.task["worktree"]
+        self.assertIn("live process", self.cleanup.finished_worktree(self.store, self.task)["why"])
+        self.process_cwd = self.root
+        self.others = [{"address": "t9", "state": "live", "cwd": self.main,
+                        "labels": {"herdr.task": self.store.key(self.task)}}]
+        self.assertIn("live terminal", self.cleanup.finished_worktree(self.store, self.task)["why"])
 
     def test_new_commits_after_the_merge_keep_it(self):
-        self.task.update(state="done", done_at=1000, ended_at=2000)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         self.git(self.task["worktree"], "commit", "-q", "--allow-empty", "-m", "after the merge")
         self.pass_()
         self.assertTrue(os.path.isdir(self.task["worktree"]))
         self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
 
     def test_a_terminal_in_it_keeps_it(self):
-        self.task.update(state="done", done_at=1000, ended_at=2000)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         self.others = [{"address": "t9", "state": "live", "cwd": os.path.join(self.task["worktree"], "web")}]
         self.pass_()
         self.assertTrue(os.path.isdir(self.task["worktree"]))
@@ -2349,7 +2387,7 @@ class DoneWorktreesGo(unittest.TestCase):
 
     def test_done_by_hand_unmerged_keeps_it(self):
         self.git(self.main, "reset", "-q", "--hard", "HEAD~1")  # its work never merged
-        self.task.update(state="done", done_at=1000, ended_at=2000, merged=False)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25, merged=False)
         self.pass_()
         self.assertTrue(os.path.isdir(self.task["worktree"]))
         self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
@@ -2383,8 +2421,8 @@ class DoneWorktreesGo(unittest.TestCase):
     def test_an_auto_merge_while_its_agent_asks_keeps_the_folder(self):
         self.assertTrue(self.auto_merge("blocked"))
 
-    def test_an_auto_merge_with_its_agent_idle_still_removes_the_folder(self):
-        self.assertFalse(self.auto_merge("idle"))                # as before: nothing mid-turn, gone at once
+    def test_an_auto_merge_keeps_the_folder_while_its_agent_is_idle_but_live(self):
+        self.assertTrue(self.auto_merge("idle"))
 
 
 class NewWorktrees(unittest.TestCase):
@@ -3140,13 +3178,11 @@ class MergedOnlyWithOwnWork(unittest.TestCase):
         self.assertEqual(self.tick_once(), ("ready", False))
         self.task["gh_checked"] = 0
         self.assertEqual(self.tick_once(), ("ready", False))
-        # Accept marks the task done even if its local-only repository has no origin to verify.
+        # A local-only repo has no origin to verify. Accept leaves the branch and worktree.
         from unittest.mock import patch
-        from herdr_task import github
-        with patch.object(github, "run", return_value=subprocess.CompletedProcess([], 0, "flag: origin-unverified", "")) as cleanup:
+        from herdr_task import worktree_cleanup
+        with patch.object(worktree_cleanup, "finished_worktree", return_value={"decision": "kept", "why": "origin-unverified"}):
             self.accept_now()
-        cleanup.assert_called_once_with([os.path.join(github.HOME, "Projects", "agent-scripts", "scripts", "agent-cleanup"),
-                                         "close", "--path", self.task["worktree"], "--apply"])
         self.assertEqual(self.task["state"], "done")
         self.assertFalse(self.task.get("merged"))
         self.assertTrue(self.task["nothing_to_merge"])
@@ -4640,6 +4676,48 @@ class MachineHoldFollowsSettings(unittest.TestCase):
     def test_no_settings_file_keeps_the_hold(self):
         self.queues.set_hold("vm-demo", {"start_disk": 90})
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
+
+
+class DiskWarningOnly(unittest.TestCase):
+    def test_warning_at_threshold_is_debounced_and_does_not_hold_queued_tasks(self):
+        from unittest import mock
+        sys.path.insert(0, BIN)
+        from herdr_task import disk_warning, machine, queues, tick
+
+        health = {"memory": 40, "load": 0.1, "cores": 4, "disk": 85,
+                  "disks": [{"path": "home", "pct": 85, "free_gb": 35}]}
+        store = Store([{"id": 1, "state": "queued", "queue": {"space": "s1", "argv": ["pi"]}}])
+        store.max_running = lambda: 1
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(disk_warning, "WARNING_FILE", os.path.join(directory, "warning.json")), \
+                mock.patch.object(machine, "MAC", True), \
+                mock.patch.object(machine, "_disks", return_value=health["disks"]) as disks, \
+                mock.patch.object(machine, "sample", return_value=health), \
+                mock.patch.object(machine, "which", return_value="/fake/herdr-notify"), \
+                mock.patch.object(disk_warning.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as notify, \
+                mock.patch.object(queues, "_hold", {"limits": {"start_disk": 85}, "machine": "fixture"}), \
+                mock.patch.object(tick, "running_count", return_value=0), \
+                mock.patch.object(tick, "refresh_ext"), \
+                mock.patch.object(tick, "begin", return_value={"address": "t1"}) as begin, \
+                mock.patch.dict(os.environ, {"SHEPHERDR_DISK_WARNING_PERCENT": "85"}):
+            preview = mock.Mock(return_value=[{"decision": "would remove"}])
+            report = {"started": []}
+            disk_warning.warning_pass(report, preview)
+            self.assertIn("85% full", report["disk_warning"])
+            disks.assert_called_with((machine.HOME, "/", "/System/Volumes/Data"), percent=int)
+            self.assertEqual(notify.call_args.args[0][1:5], ["--owner", "Shepherd - Herdr", "--status", "warning"])
+            second = {}
+            disk_warning.warning_pass(second, preview)
+            self.assertIn("disk_warning", second)
+            notify.assert_called_once()
+            preview.assert_called_once()
+            self.assertIsNone(queues.machine_hold())
+            tick.tick_store(store, report)
+            begin.assert_called_once()
+            self.assertEqual(report["started"][0]["id"], 1)
+            self.assertNotIn("held", store.data["tasks"][0])
+            with mock.patch.dict(os.environ, {"SHEPHERDR_DISK_WARNING_PERCENT": "86"}):
+                self.assertIsNone(disk_warning.warning())
 
 
 class InstalledDiskStartLimits(unittest.TestCase):
