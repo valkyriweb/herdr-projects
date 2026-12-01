@@ -669,6 +669,11 @@ def cmd_status(args):
     # Every status gives the time left, a rough guess beats none (SHEP-13): one without it asks for it.
     if left is None:
         note += " Add --left with your best guess of the time left (like 20m) to every status."
+    from .disk_warning import warning
+    disk = warning()
+    if disk:
+        v["disk_warning"] = disk
+        note += " " + disk
     say(args, {**v, "cut": shown != text}, f"{s.ref(t)}: {shown}" + (f" · {args.done}%" if args.done is not None else "")
         + (f" · ~{minutes(round(left / 60000))} left" if left is not None else "") + "." + note)
 

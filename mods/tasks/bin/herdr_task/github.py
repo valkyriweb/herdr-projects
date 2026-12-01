@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 
-from .base import Fail, GH, HOME, git, hc_json, now, run, STORE
+from .base import Fail, GH, git, now, run, STORE
 from .agents import agent_running, detail, live_agents, live_helpers, mid_turn_agents
 
 
@@ -755,31 +755,28 @@ def finish(s, task, even_if_busy=False):
     remove_worktree(s, task)
 
 
-def remove_worktree(s, task):
-    """Let agent-cleanup guard removal of the worktree on this machine. Never delete its branch."""
-    wt, main = task.get("worktree"), s.loc["folder"]
-    from .lane import cleanup
-    if not cleanup(task):
-        task["worktree_kept_why"] = f"Worktree {wt} kept: remote cleanup could not verify or remove the lane."
-        s.dirty = True
-        return False
-    if wt and os.path.lexists(wt):
-        if os.path.realpath(wt) == os.path.realpath(main):
-            return False
-        tool = os.path.join(HOME, "Projects", "agent-scripts", "scripts", "agent-cleanup")
-        try:
-            result = run([tool, "close", "--path", wt, "--apply"])
-            if result.returncode == 0 and not os.path.lexists(wt):
-                why = None
-            else:
-                why = (result.stderr or result.stdout).strip() or "agent-cleanup did not remove it"
-        except OSError as error:
-            why = f"cannot run agent-cleanup: {error}"
-        if why:
-            task["worktree_kept_why"] = f"Worktree {wt} kept: {why}"
+def remove_worktree(s, task, report=None):
+    """Use the same guards at Done and on retries; never remove the branch."""
+    from .worktree_cleanup import finished_worktree
+    wt = task.get("worktree")
+    if not wt or not os.path.lexists(wt):
+        if task.pop("worktree_kept_why", None):
             s.dirty = True
-            return False
+        return True
+    row = finished_worktree(s, task, apply=True)
+    if row["decision"] == "kept":
+        task["worktree_kept_why"] = f"Worktree {wt} kept: {row['why']}"
+        task["worktree_kept"] = now()
+        s.dirty = True
+        if report is not None:
+            report.setdefault("worktrees_kept", []).append({**row, "why": task["worktree_kept_why"]})
+        return False
+    task.pop("worktree_kept", None)
     task.pop("worktree_kept_why", None)
+    task["worktree_removed_at"] = now()
+    s.dirty = True
+    if report is not None:
+        report.setdefault("worktrees_removed", []).append(row)
     return True
 
 
@@ -798,29 +795,5 @@ def tidy_due(t):
 
 
 def tidy_done(s, t, report=None):
-    """Try guarded cleanup of a Done task's worktree when no terminal is live there and the branch
-    has nothing new since the merge. The branch stays. True when the worktree was removed."""
-    if not tidy_due(t):
-        return False
-    wt, br, main = t["worktree"], t.get("branch"), s.loc["folder"]
-    terms = hc_json("ls")
-    real = os.path.realpath(wt)
-    inside = lambda p: bool(p) and (os.path.realpath(p) + os.sep).startswith(real + os.sep)
-    busy = terms is None or live_agents(s.key(t)) or live_helpers(s.key(t)) or any(
-        k.get("state") == "live" and inside(k.get("cwd")) for k in terms.get("terminals") or [])
-    ok, tip, _ = git(main, "rev-parse", "--verify", "--quiet", f"refs/heads/{br}") if br else (False, "", "")
-    base = t.get("base") or "main"
-    newer = ok and tip and tip != t.get("own") and not any(
-        git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in (base, f"refs/remotes/{remote_of(main)}/{base}"))
-    if busy or newer or not remove_worktree(s, t):
-        t["worktree_kept"] = now()
-        s.dirty = True
-        if report is not None and t.get("worktree_kept_why"):
-            report.setdefault("worktrees_kept", []).append({"task": s.ref(t), "path": wt, "why": t["worktree_kept_why"]})
-        return False
-    t.pop("worktree_kept", None)
-    t["worktree_removed_at"] = now()
-    s.dirty = True
-    if report is not None:
-        report.setdefault("worktrees_removed", []).append({"task": s.ref(t), "path": wt})
-    return True
+    """Retry the Done cleanup after the grace period without widening its scope."""
+    return bool(tidy_due(t) and remove_worktree(s, t, report))

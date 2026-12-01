@@ -63,6 +63,22 @@ GitHub runs these and more on every pull request (`.github/workflows/check.yml`)
 needs the window's runtime and runs a mod's `init()` for real (it can reach the live app): only on a person's
 machine, and never for `shepherdr-settings` (its init pushes settings to other machines).
 
+## Finished worktrees and disk warnings
+
+The scheduler can remove a Done task's local worktree and its top-level build caches. The branch stays.
+It checks that the recorded commit is on a live origin branch, the tree has no other changes, and no live
+process or terminal holds it. It keeps remote and parked lanes, custom roots, and potentially protected audit
+worktrees. A squash merge alone does not prove that the commits are on origin.
+
+Run `herdr-task tick --cleanup-preview --json` for a read-only report. It does not run the scheduler,
+notify anyone, end terminals, or remove files. Disk sizes count allocated blocks; clones and shared blocks
+can make the space recovered smaller. Add `--folder PATH` to limit the report to one task list.
+
+The disk warning checks home, root, and the macOS Data volume. Set `SHEPHERDR_DISK_WARNING_PERCENT` in
+the scheduler's environment to change the default of 85. At most once an hour while disk use stays high,
+the scheduler sends a warning through `herdr-notify` and previews leftover Done worktrees. The warning
+also appears in `herdr-task status` and does not change the existing start limits.
+
 ## Parity check (a machine that runs these mods by hand)
 
 ```bash
