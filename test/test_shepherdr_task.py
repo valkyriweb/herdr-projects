@@ -17,6 +17,54 @@ BIN = os.path.join(ROOT, "mods", "tasks", "bin")
 CI = os.environ.get("CI") == "true"
 
 
+class AgentKinds(unittest.TestCase):
+    def test_pi_task_round_trip_in_directory_and_zipapp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "SHEPHERDR_TASK_STORE": os.path.join(tmp, "tasks"),
+                   "SHEPHERDR_TASK_SETTINGS": os.path.join(tmp, "settings.json"),
+                   "SHEPHERDR_NO_MIGRATE": "1"}
+            code = ("import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); "
+                    "from shepherdr_task.base import bundle; sys.stdout.buffer.write(bundle())")
+            archive = os.path.join(tmp, "shepherdr-task.pyz")
+            with open(archive, "wb") as f:
+                subprocess.run([sys.executable, "-c", code, BIN], env=env, stdout=f, check=True)
+            for entry in (os.path.join(BIN, "shepherdr-task"), archive):
+                with self.subTest(entry=entry), tempfile.TemporaryDirectory(dir=tmp) as folder:
+                    invoke = ("import runpy, sys; sys.argv = sys.argv[1:]; "
+                              "entry = runpy.run_path(sys.argv[0]); "
+                              "from shepherdr_task import commands; commands.live_agents = lambda key: []; "
+                              "sys.exit(entry['main']())")
+
+                    def run(*args):
+                        return subprocess.run([sys.executable, "-c", invoke, entry, *args, "--folder", folder, "--json"],
+                                              env=env, capture_output=True, text=True)
+
+                    add = run("add", "--here", "--agent", "pi", "--model", "example/model",
+                              "--effort", "high", "Pi task")
+                    self.assertEqual(add.returncode, 0, add.stderr)
+                    show = run("show", "1")
+                    self.assertEqual(show.returncode, 0, show.stderr + show.stdout)
+                    task = json.loads(show.stdout)
+                    self.assertEqual((task["agent"], task["model"], task["effort"]), ("pi", "example/model", "high"))
+                    unknown = run("add", "--here", "--agent", "unknown-cli", "Refused task")
+                    self.assertNotEqual(unknown.returncode, 0)
+                    self.assertIn("Unknown Agent 'unknown-cli'", unknown.stderr + unknown.stdout)
+
+    def test_start_arguments(self):
+        code = ("import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); "
+                "from shepherdr_task.settings import argv_for; import json; "
+                "print(json.dumps([argv_for(p) for p in json.loads(sys.argv[2])]))")
+        picks = [{"agent": agent, "model": "example/model", "effort": "high"}
+                 for agent in ("pi", "claude", "codex")]
+        out = subprocess.check_output([sys.executable, "-c", code, BIN, json.dumps(picks)], text=True)
+        self.assertEqual(json.loads(out), [
+            ["pi", "--model", "example/model", "--thinking", "high"],
+            ["claude", "--model", "example/model", "--effort", "high", "--settings", '{"fastMode": false}'],
+            ["codex", "--no-daemon", "-m", "example/model", "-c", 'model_reasoning_effort="high"',
+             "-c", 'service_tier="default"'],
+        ])
+
+
 class ShepherdrTask(unittest.TestCase):
     def test_compiles(self):
         files = [os.path.join(BIN, "shepherdr-task")] + [os.path.join(BIN, "shepherdr_task", f) for f in sorted(os.listdir(os.path.join(BIN, "shepherdr_task"))) if f.endswith(".py")]

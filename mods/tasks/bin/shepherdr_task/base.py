@@ -404,7 +404,7 @@ def bundle():
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo("__main__.py", (1980, 1, 1, 0, 0, 0)), entry, zipfile.ZIP_DEFLATED)
         for name in sorted(os.listdir(PACKAGE)):
-            if name.endswith(".py"):
+            if name.endswith(".py") or name == "kinds.json":
                 with open(os.path.join(PACKAGE, name), "rb") as f:
                     z.writestr(zipfile.ZipInfo(f"shepherdr_task/{name}", (1980, 1, 1, 0, 0, 0)), f.read(), zipfile.ZIP_DEFLATED)
     return buf.getvalue()

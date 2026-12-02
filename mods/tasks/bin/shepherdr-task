@@ -45,7 +45,8 @@ def _hold_package(archive):
         try:
             with open(archive, "rb") as f:
                 z = zipfile.ZipFile(io.BytesIO(f.read()))
-                src = {n: z.read(n) for n in z.namelist() if n.startswith("shepherdr_task/") and n.endswith(".py")}
+                src = {n: z.read(n) for n in z.namelist() if n.startswith("shepherdr_task/")
+                       and (n.endswith(".py") or n == "shepherdr_task/kinds.json")}
             break
         except Exception:
             # an older writer still filling the file in place: read it again once it's whole
@@ -83,6 +84,12 @@ def _hold_package(archive):
         def get_source(self, name):
             rel, _ = self._rel(name)
             return src[rel].decode("utf-8") if rel else None
+
+        def get_data(self, path):
+            rel = os.path.relpath(path, archive).replace(os.sep, "/")
+            if rel not in src:
+                raise FileNotFoundError(path)
+            return src[rel]
 
     sys.meta_path.insert(0, Held())
     return True

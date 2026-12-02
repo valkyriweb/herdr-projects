@@ -12,10 +12,10 @@ import time
 
 from .base import Fail, git, HOME, WHERE
 from . import flags as FLAGS
+from . import kinds as K
 
 
-# What each agent key starts by default. Unknown keys run as themselves; --argv overrides.
-AGENTS = {"claude": ["claude"], "codex": ["codex", "--no-daemon"]}
+AGENTS = {key: list(kind["run"]) for key, kind in K.kinds().items()}
 
 
 # ---- the person's settings ------------------------------------------------------------------
@@ -236,6 +236,12 @@ def argv_for(pick):
         elif perm:
             a += ["-s", "workspace-write", "-a", "on-request"]
         return a
+    try:
+        a = K.start_argv(agent, pick if agent in ("pi", "pii") else {})
+    except ValueError as e:
+        raise Fail(str(e)) from e
+    if a:
+        return a[:1] + extra + a[1:]
     return [agent] if agent else None
 
 
@@ -318,10 +324,11 @@ def worker_pick(s, task, space=None, agent=None):
 
 
 def require_task_cli(key, role="Agent"):
-    if not isinstance(key, str) or key not in AGENTS:
+    available = LOGIN if role == "Reviewer" else AGENTS
+    if not isinstance(key, str) or key not in available:
         setting = role.lower()
-        raise Fail(f"Unknown {role} {key!r}. Choose Claude Code or Codex in Settings › Tasks, "
-                   f"or set this task with shepherdr-task edit <task> --set {setting}=claude (or {setting}=codex).")
+        raise Fail(f"Unknown {role} {key!r}. Choose one of: {', '.join(available)}. "
+                   f"Set this task with shepherdr-task edit <task> --set {setting}=<agent>.")
 
 
 def reviewer_pick(s, t, space=None):
@@ -587,13 +594,13 @@ def cli_here(kind):
     return (((read_checks().get("machines") or {}).get("") or {}).get(kind))
 
 
-CLI_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+CLI_NAMES = {key: kind["name"] for key, kind in K.kinds().items()}
 LOGIN = {"claude": "claude auth login", "codex": "codex login"}
 
 
 def check_automatic_agent(argv):
-    if agent_key(argv) not in CLI_NAMES:
-        raise Fail("Automatic starts are available for Claude Code and Codex. Start other agents in their own terminal.")
+    if agent_key(argv) not in LOGIN:
+        raise Fail("Automatic starts are available for Claude Code and Codex. Start other agents manually.")
 
 
 # ---- finding a CLI as the person's shell does (#1228, #1190) -------------------------------------
@@ -982,7 +989,7 @@ def agent_argv(key, argv_json=None):
 
 
 def agent_key(argv):
-    return os.path.basename(argv[0])
+    return K.key_of(argv)
 
 
 def bare(i):

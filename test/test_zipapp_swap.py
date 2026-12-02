@@ -38,7 +38,7 @@ def zipapp(entry, prefix=b""):
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("__main__.py", entry)
         for name in sorted(os.listdir(pkg)):
-            if name.endswith(".py"):
+            if name.endswith(".py") or name == "kinds.json":
                 with open(os.path.join(pkg, name), "rb") as f:
                     z.writestr(f"shepherdr_task/{name}", f.read())
     return buf.getvalue()
