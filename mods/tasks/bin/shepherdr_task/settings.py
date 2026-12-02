@@ -327,8 +327,9 @@ def require_task_cli(key, role="Agent"):
     available = LOGIN if role == "Reviewer" else AGENTS
     if not isinstance(key, str) or key not in available:
         setting = role.lower()
-        raise Fail(f"Unknown {role} {key!r}. Choose one of: {', '.join(available)}. "
-                   f"Set this task with shepherdr-task edit <task> --set {setting}=<agent>.")
+        choices = "Claude Code or Codex" if role == "Reviewer" else ", ".join(available)
+        raise Fail(f"Unknown {role} {key!r}. Choose {choices} in Settings › Tasks, "
+                   f"or set this task with shepherdr-task edit <task> --set {setting}=claude (or {setting}=codex).")
 
 
 def reviewer_pick(s, t, space=None):
@@ -600,7 +601,7 @@ LOGIN = {"claude": "claude auth login", "codex": "codex login"}
 
 def check_automatic_agent(argv):
     if agent_key(argv) not in LOGIN:
-        raise Fail("Automatic starts are available for Claude Code and Codex. Start other agents manually.")
+        raise Fail("Automatic starts are available for Claude Code and Codex. Start other agents in their own terminal.")
 
 
 # ---- finding a CLI as the person's shell does (#1228, #1190) -------------------------------------
