@@ -96,6 +96,13 @@ class ShepherdrTask(unittest.TestCase):
         self.assertFalse(settings.reactions_on("sp1", off))
         self.assertFalse(settings.reactions_on(None, off))
 
+    def test_brief_review_kept_by_lane_has_labels(self):
+        """Tasks from 3.1.x remote lanes keep brief_review {"by": "lane"}; show must label it, not raise KeyError."""
+        sys.path.insert(0, BIN)
+        from shepherdr_task import settings
+        self.assertIn("lane", settings.SET_BY)
+        self.assertIn("lane", settings.FROM_WORDS)
+
     def test_tell_takes_a_chat_mention(self):
         """A chat's #-mention (core/mentions.js) names its Assistant for tell-assistant: whole, its target, or #name."""
         code = ("import sys, json; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]);"

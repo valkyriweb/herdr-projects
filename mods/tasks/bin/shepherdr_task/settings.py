@@ -426,9 +426,10 @@ def argv_speed(agent, argv):
 
 SETTINGS_HEAD = "Settings: (from shepherdr-task show; where the brief above says otherwise, it wins)"
 SET_BY = {"task": "set by the assistant for this task", "repo": "this repo's setting", "space": "its space's setting",
-          "folder": "this repo's setting", "machine": "this machine's setting", "all": "your setting everywhere"}
+          "folder": "this repo's setting", "machine": "this machine's setting", "all": "your setting everywhere",
+          "lane": "reviewer sign-ins stay on the main machine"}
 # Where a value comes from, in one word (shepherdr-task show and config, SHEP-335): by -> word; None is Herdr's default.
-FROM_WORDS = {"task": "task", "repo": "repo", "folder": "repo", "space": "space", "machine": "machine", "all": "Everywhere",
+FROM_WORDS = {"task": "task", "repo": "repo", "folder": "repo", "space": "space", "machine": "machine", "all": "Everywhere", "lane": "lane",
               None: "default"}
 MERGE_WORDS = {"ask": "ask the person first: they mark it as done on its card, which merges it",
                "checks": "after checks: once you say ready, Shepherdr merges it when all its checks pass",
