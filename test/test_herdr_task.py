@@ -2217,6 +2217,9 @@ class DoneWorktreesGo(unittest.TestCase):
         real_run = subprocess.run
 
         def run(args, **kwargs):
+            if args[0] == "lsof" and "+D" in args:
+                # Open files in the tree: the real lsof, so a test can hold one open.
+                return real_run(args, **kwargs)
             if args[0] == "lsof":
                 return subprocess.CompletedProcess(args, 0, b"n" + os.fsencode(self.process_cwd) + b"\0", b"")
             return real_run(args, **kwargs)
@@ -2338,6 +2341,57 @@ class DoneWorktreesGo(unittest.TestCase):
         self.assertFalse(os.path.isdir(self.task["worktree"]))
         # Fetched by id only: no remote-tracking ref moved.
         self.assertNotEqual(self.git(self.main, "rev-parse", "refs/remotes/origin/main"), tip)
+
+    def test_preview_does_not_fetch_unfetched_tips(self):
+        other = os.path.join(self.root, "other2")
+        self.git(self.root, "clone", "-q", os.path.join(self.root, "origin.git"), other)
+        for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            self.git(other, "config", k, v)
+        self.git(other, "commit", "-q", "--allow-empty", "-m", "later work")
+        self.git(other, "push", "-q", "origin", "main")
+        tip = self.git(other, "rev-parse", "HEAD")
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        row = self.cleanup.finished_worktree(self.store, self.task)
+        self.assertEqual(row["decision"], "kept", row)
+        self.assertIn("not fetched", row["why"])
+        self.assertNotEqual(subprocess.run(["git", "-C", self.main, "cat-file", "-e", tip + "^{commit}"]).returncode, 0)
+
+    def test_an_open_file_in_a_cache_keeps_it(self):
+        from pathlib import Path
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        cache = Path(self.task["worktree"]) / "node_modules"
+        cache.mkdir()
+        (cache / "held").write_text("x")
+        with open(cache / "held") as held:
+            self.assertFalse(self.github.remove_worktree(self.store, self.task))
+        self.assertTrue(os.path.isdir(self.task["worktree"]))
+        self.assertIn("file open", self.task["worktree_kept_why"])
+
+    def test_remote_lane_finish_still_tears_down_the_lane(self):
+        from unittest import mock
+        import herdr_task.lane as lane
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25,
+                         lane={"machine": "vm-a", "worktree": "/remote/wt"})
+        calls = []
+
+        def cleanup(t):
+            calls.append(t.get("lane"))
+            t.pop("lane", None)
+            return True
+        with mock.patch.object(lane, "cleanup", cleanup):
+            self.assertTrue(self.github.remove_worktree(self.store, self.task), self.task.get("worktree_kept_why"))
+        self.assertEqual(calls, [{"machine": "vm-a", "worktree": "/remote/wt"}])
+        self.assertFalse(os.path.isdir(self.task["worktree"]))
+
+    def test_remote_lane_teardown_failure_keeps_it(self):
+        from unittest import mock
+        import herdr_task.lane as lane
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25,
+                         lane={"machine": "vm-a", "worktree": "/remote/wt"})
+        with mock.patch.object(lane, "cleanup", lambda t: False):
+            self.assertFalse(self.github.remove_worktree(self.store, self.task))
+        self.assertIn("remote cleanup", self.task["worktree_kept_why"])
+        self.assertTrue(os.path.isdir(self.task["worktree"]))
 
     def test_unverified_origin_keeps_it(self):
         self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)

@@ -83,6 +83,15 @@ def idle(tree, key, task):
         raise Keep("could not check live process folders")
     if any(inside(path, tree) for path in paths):
         raise Keep("a live process still uses this worktree")
+    # Open files too: a process working elsewhere can hold a file in the tree's caches.
+    # lsof exits 1 both when nothing is open and (on macOS) when some files were listed, so the
+    # listing decides; any other status, or an error message, leaves it unverified.
+    held = subprocess.run(["lsof", "-nP", "-F0n", "+D", str(tree)],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    if any(field.lstrip(b"\n").startswith(b"n/") for field in held.stdout.split(b"\0")):
+        raise Keep("a live process has a file open in this worktree")
+    if held.returncode not in (0, 1) or held.stderr.strip():
+        raise Keep("could not check open files in this worktree")
     # Keep a t3-owned worktree even when its live thread has no process cwd there.
     from json import loads
     db = Path(HOME) / ".t3/userdata/statev2.sqlite"
@@ -95,7 +104,7 @@ def idle(tree, key, task):
                     raise Keep("a t3 thread still holds this worktree")
 
 
-def origin_contains(tree, head):
+def origin_contains(tree, head, fetch=False):
     # Use live origin heads, not possibly stale remote-tracking refs. Squash-only ancestry is
     # deliberately not sufficient here: the old squash-merged worktrees need separate approval.
     output = checked(tree, "ls-remote", "--heads", "origin")
@@ -110,6 +119,12 @@ def origin_contains(tree, head):
     # ls-remote names the tips without fetching them; a tip not here yet (origin/main moved since
     # the last fetch) is fetched by id, objects only: no refs or FETCH_HEAD change.
     missing = [oid for oid in tips if git_command(tree, "cat-file", "-e", oid + "^{commit}").returncode]
+    if missing and not fetch:
+        # Previews and the disk warning stay read-only: no download. Apply fetches.
+        for oid in tips:
+            if oid not in missing and git_command(tree, "merge-base", "--is-ancestor", head, oid).returncode == 0:
+                return
+        raise Keep("origin has branch tips not fetched here yet; removal fetches them to check")
     if missing:
         fetched = git_command(tree, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
                               "--no-recurse-submodules", "origin", *missing, timeout=120)
@@ -191,7 +206,7 @@ def verify_git_identity(main, tree, head, branch):
         raise Keep("a Git operation is in progress")
 
 
-def inspect(s, task):
+def inspect(s, task, apply=False):
     tree = Path(task["worktree"])
     main = Path(s.loc["folder"]).resolve()
     if protected(s, task):
@@ -222,7 +237,7 @@ def inspect(s, task):
         raise Keep("the repository has a stash")
     idle(tree, s.key(task), task)
     caches = cache_entries(tree)
-    origin_contains(tree, head)
+    origin_contains(tree, head, fetch=apply)
     return tree, main, caches, footprint(tree), head, branch
 
 
@@ -230,7 +245,7 @@ def finished_worktree(s, task, *, apply=False):
     """Return the same verdict for preview and apply, without touching caches separately."""
     row = {"task": s.ref(task), "path": task["worktree"]}
     try:
-        tree, main, caches, size, head, branch = inspect(s, task)
+        tree, main, caches, size, head, branch = inspect(s, task, apply)
         if apply:
             with tempfile.NamedTemporaryFile(mode="w") as excludes:
                 # Git's normal cleanliness check still runs. The only added ignores are the

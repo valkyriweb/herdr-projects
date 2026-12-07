@@ -759,6 +759,18 @@ def remove_worktree(s, task, report=None):
     """Use the same guards at Done and on retries; never remove the branch."""
     from .worktree_cleanup import finished_worktree
     wt = task.get("worktree")
+    if task.get("lane") or task.get("parked_lanes"):
+        # A remote lane: its own guarded teardown on that machine, never the local cleanup.
+        from .lane import cleanup
+        if not cleanup(task):
+            task["worktree_kept_why"] = f"Worktree {wt} kept: remote cleanup could not verify or remove the lane."
+            task["worktree_kept"] = now()
+            s.dirty = True
+            if report is not None:
+                report.setdefault("worktrees_kept", []).append(
+                    {"task": s.ref(task), "path": wt, "why": task["worktree_kept_why"]})
+            return False
+        s.dirty = True  # the lane is gone (cleanup dropped it); the local tree takes the guarded path below
     if not wt or not os.path.lexists(wt):
         if task.pop("worktree_kept_why", None):
             s.dirty = True
