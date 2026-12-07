@@ -2322,6 +2322,23 @@ class DoneWorktreesGo(unittest.TestCase):
         with open(path) as draft:
             self.assertEqual(draft.read(), "unfinished")
 
+    def test_origin_tip_not_fetched_yet_still_proves_it_saved(self):
+        # The task branch was merged and deleted on origin, and origin/main moved on since this
+        # clone last fetched: ls-remote names a tip this repo doesn't have yet.
+        other = os.path.join(self.root, "other")
+        self.git(self.root, "clone", "-q", os.path.join(self.root, "origin.git"), other)
+        for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+            self.git(other, "config", k, v)
+        self.git(other, "commit", "-q", "--allow-empty", "-m", "later work")
+        self.git(other, "push", "-q", "origin", "main")
+        tip = self.git(other, "rev-parse", "HEAD")
+        self.assertNotEqual(subprocess.run(["git", "-C", self.main, "cat-file", "-e", tip + "^{commit}"]).returncode, 0)
+        self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
+        self.assertTrue(self.github.remove_worktree(self.store, self.task), self.task.get("worktree_kept_why"))
+        self.assertFalse(os.path.isdir(self.task["worktree"]))
+        # Fetched by id only: no remote-tracking ref moved.
+        self.assertNotEqual(self.git(self.main, "rev-parse", "refs/remotes/origin/main"), tip)
+
     def test_unverified_origin_keeps_it(self):
         self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         self.git(self.main, "remote", "remove", "origin")
@@ -4685,18 +4702,26 @@ class MachineHoldFollowsSettings(unittest.TestCase):
             json.dump({"machines": {"vm-demo": {"machine": {"start_disk": disk}}}}, f)
         os.utime(self.settings, (at, at))
 
+    # A tick sends machine_limits(): every limit, the free-space floor included.
+    SENT = {"start_load": 1.0, "start_memory": 80, "start_disk": 90, "start_disk_free": 25}
+
     def test_settings_saved_after_the_hold_win(self):
-        self.queues.set_hold("vm-demo", {"start_load": 1.0, "start_memory": 80, "start_disk": 90})
+        self.queues.set_hold("vm-demo", dict(self.SENT))
         os.utime(self.queues.HOLD_FILE, (1000, 1000))
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
         self.save_settings(100, 2000)  # raised in Settings > Machines
         self.assertIsNone(self.hold())
-        self.queues.set_hold("vm-demo", {"start_load": 1.0, "start_memory": 80, "start_disk": 90})  # a newer tick's
+        self.queues.set_hold("vm-demo", dict(self.SENT))  # a newer tick's
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
 
     def test_no_settings_file_keeps_the_hold(self):
-        self.queues.set_hold("vm-demo", {"start_disk": 90})
+        self.queues.set_hold("vm-demo", {"start_disk": 90, "start_disk_free": 25})
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
+
+    def test_hold_kept_before_the_free_floor_uses_the_current_default(self):
+        # machine-hold.json from a tick before start_disk_free: its 90 was that era's default.
+        self.queues.set_hold("vm-demo", {"start_load": 1.0, "start_memory": 80, "start_disk": 90})
+        self.assertIsNone(self.hold())
 
 
 class DiskWarningOnly(unittest.TestCase):
@@ -4748,8 +4773,13 @@ class InstalledDiskStartLimits(unittest.TestCase):
 
         for disk, free, limits, expected in (
             (97, 35, None, None),
+            # machine-hold.json from before the free floor: its 90 is the old default, not a choice.
             (97, 35, {"start_disk": 90}, None),
-            (98, 35, None, "disk has 35 GiB free"),
+            # Limits sent now always carry the floor, so an explicit cap below 97 holds.
+            (91, 35, {"start_disk": 90, "start_disk_free": 25}, "disk is 91% full"),
+            (91, 35, {"start_disk": 95}, None),
+            (96, 35, {"start_disk": 95}, "disk is 96% full"),
+            (98, 35, None, "disk is 98% full"),
             (84, 24, None, "disk has 24 GiB free"),
             (96, 25, None, None),
         ):

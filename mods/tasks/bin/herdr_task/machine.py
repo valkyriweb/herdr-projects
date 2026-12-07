@@ -113,6 +113,11 @@ def hold_limits(given=None):
 def hold_reason(h, limits=None):
     """Why new tasks wait on this machine, in plain words ("memory is 92% full"), or None when
     there's room."""
+    # Limits kept by a tick from before the free-space floor (machine-hold.json written without
+    # start_disk_free) carry that era's default 90% cap, not a choice: drop it for the current
+    # default. Limits written now always include start_disk_free, so an explicit cap is honored.
+    if limits and "start_disk_free" not in limits and limits.get("start_disk") == 90:
+        limits = {k: v for k, v in limits.items() if k != "start_disk"}
     lim = hold_limits(limits)
     if lim["start_memory"] is not None and h["memory"] > lim["start_memory"]:
         return "memory is %d%% full" % h["memory"]
@@ -122,14 +127,9 @@ def hold_reason(h, limits=None):
     free = min(d["free_gb"] for d in disks) if disks else None
     free_lim, pct_lim = lim["start_disk_free"], lim["start_disk"]
     under = free_lim is not None and free is not None and free < free_lim
-    # A stale --hold / machine-hold.json still sends start_disk: 90 with no free floor.
-    # When the floor is in effect and still has room, only a cap at or above the
-    # default (97) may hold on percent alone.
-    if not under and free_lim is not None and free is not None and pct_lim is not None:
-        pct_lim = max(pct_lim, HOLD["start_disk"])
     over = pct_lim is not None and h["disk"] > pct_lim
     if over or under:
-        return "disk has %d GiB free" % free if free is not None else "disk is %d%% full" % h["disk"]
+        return "disk has %d GiB free" % free if under else "disk is %d%% full" % h["disk"]
     return None
 
 

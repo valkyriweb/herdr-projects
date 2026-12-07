@@ -24,12 +24,12 @@ class Keep(Exception):
     """A failed or missing check keeps the entire worktree."""
 
 
-def git_command(path, *args):
+def git_command(path, *args, timeout=15):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
                GIT_SSH_COMMAND="ssh -o BatchMode=yes", GCM_INTERACTIVE="never")
     return subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(path), *args],
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=15, env=env)
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env)
 
 
 def checked(path, *args):
@@ -99,11 +99,24 @@ def origin_contains(tree, head):
     # Use live origin heads, not possibly stale remote-tracking refs. Squash-only ancestry is
     # deliberately not sufficient here: the old squash-merged worktrees need separate approval.
     output = checked(tree, "ls-remote", "--heads", "origin")
+    tips = []
     for line in output.splitlines():
         oid, _, ref = line.partition("\t")
         if not OID.fullmatch(oid) or not ref.startswith("refs/heads/"):
             raise Keep("could not verify origin branch tips")
-        if oid == head or git_command(tree, "merge-base", "--is-ancestor", head, oid).returncode == 0:
+        if oid == head:
+            return
+        tips.append(oid)
+    # ls-remote names the tips without fetching them; a tip not here yet (origin/main moved since
+    # the last fetch) is fetched by id, objects only: no refs or FETCH_HEAD change.
+    missing = [oid for oid in tips if git_command(tree, "cat-file", "-e", oid + "^{commit}").returncode]
+    if missing:
+        fetched = git_command(tree, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                              "--no-recurse-submodules", "origin", *missing, timeout=120)
+        if fetched.returncode:
+            raise Keep("could not fetch origin branch tips to verify the commits are saved")
+    for oid in tips:
+        if git_command(tree, "merge-base", "--is-ancestor", head, oid).returncode == 0:
             return
     raise Keep("origin does not prove the commits are saved; squash-only worktrees are excluded")
 
