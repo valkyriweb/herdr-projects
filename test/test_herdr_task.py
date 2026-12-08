@@ -2329,11 +2329,11 @@ class DoneWorktreesGo(unittest.TestCase):
         # The task branch was merged and deleted on origin, and origin/main moved on since this
         # clone last fetched: ls-remote names a tip this repo doesn't have yet.
         other = os.path.join(self.root, "other")
-        self.git(self.root, "clone", "-q", os.path.join(self.root, "origin.git"), other)
+        self.git(self.root, "clone", "-q", "-b", "main", os.path.join(self.root, "origin.git"), other)
         for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
             self.git(other, "config", k, v)
         self.git(other, "commit", "-q", "--allow-empty", "-m", "later work")
-        self.git(other, "push", "-q", "origin", "main")
+        self.git(other, "push", "-q", "origin", "HEAD:main")
         tip = self.git(other, "rev-parse", "HEAD")
         self.assertNotEqual(subprocess.run(["git", "-C", self.main, "cat-file", "-e", tip + "^{commit}"]).returncode, 0)
         self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
@@ -2344,11 +2344,11 @@ class DoneWorktreesGo(unittest.TestCase):
 
     def test_preview_does_not_fetch_unfetched_tips(self):
         other = os.path.join(self.root, "other2")
-        self.git(self.root, "clone", "-q", os.path.join(self.root, "origin.git"), other)
+        self.git(self.root, "clone", "-q", "-b", "main", os.path.join(self.root, "origin.git"), other)
         for k, v in (("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
             self.git(other, "config", k, v)
         self.git(other, "commit", "-q", "--allow-empty", "-m", "later work")
-        self.git(other, "push", "-q", "origin", "main")
+        self.git(other, "push", "-q", "origin", "HEAD:main")
         tip = self.git(other, "rev-parse", "HEAD")
         self.task.update(state="done", done_at=self.clock-50, ended_at=self.clock-25)
         row = self.cleanup.finished_worktree(self.store, self.task)
