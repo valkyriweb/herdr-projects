@@ -23,7 +23,7 @@ HOME = os.path.expanduser("~")
 MAC = sys.platform == "darwin"
 
 # New tasks wait while the 1-minute load is over this many times the cores, memory is over this
-# share (%), or a disk (home, /tmp) is over this share (%) or has under this many GiB free:
+# share (%), a disk (home, /tmp) is over this share (%), or home has under this many GiB free:
 # Shepherdr's start limits, and its disk alert.
 HOLD = {"start_load": 1.0, "start_memory": 80, "start_disk": 97, "start_disk_free": 25}
 # Past these the sidebar's meter turns red (Shepherdr's alert limits).
@@ -113,18 +113,17 @@ def hold_limits(given=None):
 def hold_reason(h, limits=None):
     """Why new tasks wait on this machine, in plain words ("memory is 92% full"), or None when
     there's room."""
-    # Limits kept by a tick from before the free-space floor (machine-hold.json written without
-    # start_disk_free) carry that era's default 90% cap, not a choice: drop it for the current
-    # default. Limits written now always include start_disk_free, so an explicit cap is honored.
-    if limits and "start_disk_free" not in limits and limits.get("start_disk") == 90:
-        limits = {k: v for k, v in limits.items() if k != "start_disk"}
+    # Explicit limits are always honored, whatever tick wrote them: a cap someone set is never
+    # second-guessed as a stale default.
     lim = hold_limits(limits)
     if lim["start_memory"] is not None and h["memory"] > lim["start_memory"]:
         return "memory is %d%% full" % h["memory"]
     if lim["start_load"] is not None and h["load"] > lim["start_load"] * h["cores"]:
         return "CPU is %d%% busy" % h["cpu"]
-    disks = h.get("disks") or []
-    free = min(d["free_gb"] for d in disks) if disks else None
+    # The free-space floor guards the home disk, where task worktrees live; a small separate /tmp
+    # never holds new tasks on its free GiB (its % full still counts toward the cap).
+    home = [d for d in h.get("disks") or [] if d.get("path", "home") == "home"]
+    free = min(d["free_gb"] for d in home) if home else None
     free_lim, pct_lim = lim["start_disk_free"], lim["start_disk"]
     under = free_lim is not None and free is not None and free < free_lim
     over = pct_lim is not None and h["disk"] > pct_lim

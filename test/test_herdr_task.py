@@ -4772,10 +4772,10 @@ class MachineHoldFollowsSettings(unittest.TestCase):
         self.queues.set_hold("vm-demo", {"start_disk": 90, "start_disk_free": 25})
         self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
 
-    def test_hold_kept_before_the_free_floor_uses_the_current_default(self):
-        # machine-hold.json from a tick before start_disk_free: its 90 was that era's default.
+    def test_explicit_cap_without_free_floor_is_honored(self):
+        # An explicit 90 is a choice, even in a hold written before start_disk_free existed.
         self.queues.set_hold("vm-demo", {"start_load": 1.0, "start_memory": 80, "start_disk": 90})
-        self.assertIsNone(self.hold())
+        self.assertEqual(self.hold(), "vm-demo's disk is 96% full")
 
 
 class DiskWarningOnly(unittest.TestCase):
@@ -4827,10 +4827,10 @@ class InstalledDiskStartLimits(unittest.TestCase):
 
         for disk, free, limits, expected in (
             (97, 35, None, None),
-            # machine-hold.json from before the free floor: its 90 is the old default, not a choice.
-            (97, 35, {"start_disk": 90}, None),
-            # Limits sent now always carry the floor, so an explicit cap below 97 holds.
+            # An explicit cap is honored, with or without the free floor beside it.
+            (97, 35, {"start_disk": 90}, "disk is 97% full"),
             (91, 35, {"start_disk": 90, "start_disk_free": 25}, "disk is 91% full"),
+            (91, 35, {"start_disk": 97, "start_disk_free": 25}, None),
             (91, 35, {"start_disk": 95}, None),
             (96, 35, {"start_disk": 95}, "disk is 96% full"),
             (98, 35, None, "disk is 98% full"),
@@ -4841,6 +4841,19 @@ class InstalledDiskStartLimits(unittest.TestCase):
                 health = {"memory": 40, "load": 0.1, "cores": 4, "disk": disk,
                           "disks": [{"pct": disk, "free_gb": free}]}
                 self.assertEqual(hold_reason(health, limits), expected)
+
+    def test_free_floor_counts_home_only(self):
+        sys.path.insert(0, BIN)
+        from herdr_task.machine import hold_reason
+        health = {"memory": 40, "load": 0.1, "cores": 4, "disk": 60,
+                  "disks": [{"path": "home", "pct": 60, "free_gb": 200}, {"path": "/tmp", "pct": 60, "free_gb": 3}]}
+        self.assertIsNone(hold_reason(health, {"start_disk": 97, "start_disk_free": 25}))
+        health["disks"][0]["free_gb"] = 20
+        self.assertEqual(hold_reason(health, {"start_disk": 97, "start_disk_free": 25}), "disk has 20 GiB free")
+        # /tmp's % full still counts toward the cap.
+        health["disks"] = [{"path": "home", "pct": 60, "free_gb": 200}, {"path": "/tmp", "pct": 98, "free_gb": 3}]
+        health["disk"] = 98
+        self.assertEqual(hold_reason(health, {"start_disk": 97, "start_disk_free": 25}), "disk is 98% full")
 
 
 class MacMemoryIsWhatMacOSCallsFree(unittest.TestCase):
