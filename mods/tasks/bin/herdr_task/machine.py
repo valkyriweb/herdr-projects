@@ -22,11 +22,12 @@ import time
 HOME = os.path.expanduser("~")
 MAC = sys.platform == "darwin"
 
-# New tasks wait while the 1-minute load is over this many times the cores, or memory or the
-# fullest disk (home, /tmp) is over this share (%): Shepherdr's start limits, and its disk alert.
-HOLD = {"start_load": 1.0, "start_memory": 80, "start_disk": 90}
+# New tasks wait while the 1-minute load is over this many times the cores, memory is over this
+# share (%), a disk (home, /tmp) is over this share (%), or home has under this many GiB free:
+# Shepherdr's start limits, and its disk alert.
+HOLD = {"start_load": 1.0, "start_memory": 80, "start_disk": 97, "start_disk_free": 25}
 # Past these the sidebar's meter turns red (Shepherdr's alert limits).
-ALERT = {"load": 1.5, "memory": 90, "disk": 90}
+ALERT = {"load": 1.5, "memory": 90, "disk": 97, "disk_free": 25}
 
 
 # ---- health -------------------------------------------------------------------------------------
@@ -66,11 +67,11 @@ def _memory():
     return total, max(0, total - free) if total else 0
 
 
-def _disks():
+def _disks(paths=None, percent=round):
     """Home and /tmp, once each when they're one disk: % full as df counts it (used over what an
     ordinary user could have)."""
     out, seen = [], set()
-    for path in (HOME, "/tmp"):
+    for path in paths if paths is not None else (HOME, "/tmp"):
         try:
             st, dev = os.statvfs(path), os.stat(path).st_dev
         except OSError:
@@ -82,7 +83,7 @@ def _disks():
         avail = st.f_bavail * st.f_frsize
         if used + avail <= 0:
             continue
-        out.append({"path": "home" if path == HOME else path, "pct": round(used * 100 / (used + avail)),
+        out.append({"path": "home" if path == HOME else path, "pct": percent(used * 100 / (used + avail)),
                     "free_gb": round(avail / 2 ** 30)})
     return out
 
@@ -112,13 +113,22 @@ def hold_limits(given=None):
 def hold_reason(h, limits=None):
     """Why new tasks wait on this machine, in plain words ("memory is 92% full"), or None when
     there's room."""
+    # Explicit limits are always honored, whatever tick wrote them: a cap someone set is never
+    # second-guessed as a stale default.
     lim = hold_limits(limits)
     if lim["start_memory"] is not None and h["memory"] > lim["start_memory"]:
         return "memory is %d%% full" % h["memory"]
     if lim["start_load"] is not None and h["load"] > lim["start_load"] * h["cores"]:
         return "CPU is %d%% busy" % h["cpu"]
-    if lim["start_disk"] is not None and h["disk"] > lim["start_disk"]:
-        return "disk is %d%% full" % h["disk"]
+    # The free-space floor guards the home disk, where task worktrees live; a small separate /tmp
+    # never holds new tasks on its free GiB (its % full still counts toward the cap).
+    home = [d for d in h.get("disks") or [] if d.get("path", "home") == "home"]
+    free = min(d["free_gb"] for d in home) if home else None
+    free_lim, pct_lim = lim["start_disk_free"], lim["start_disk"]
+    under = free_lim is not None and free is not None and free < free_lim
+    over = pct_lim is not None and h["disk"] > pct_lim
+    if over or under:
+        return "disk has %d GiB free" % free if under else "disk is %d%% full" % h["disk"]
     return None
 
 

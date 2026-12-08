@@ -305,6 +305,7 @@ def main():
     c = cmd("config", cmd_config, "this folder's settings", id=False)
     c.add_argument("--prefix", help="task ids' prefix, 2 to 5 letters (HAT -> HAT-4); unique on this machine")
     c = cmd("tick", cmd_tick, "start queued tasks that can go; mark merged ones done (Herdr runs this)", id=False)
+    c.add_argument("--cleanup-preview", action="store_true", help="list finished worktree cleanup without running a tick")
     c.add_argument("--machine", help=argparse.SUPPRESS)  # this machine's name, from Herdr's window (HERD-40)
     c.add_argument("--hold", help=argparse.SUPPRESS)  # its start limits as JSON, from Settings > Machines
     c = sub.add_parser("review")  # reviewers herdr-task started before agents reviewed their own work

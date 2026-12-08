@@ -679,9 +679,52 @@ def lane_pass(folder=None):
                         serve(a["address"])
 
 
+def cleanup_preview(folder=None, *, show_skips=False):
+    """Inspect the Done cleanup path without a tick, task writes, or terminal changes."""
+    from pathlib import Path
+    from .base import WORKTREES
+    from .worktree_cleanup import finished_worktree
+    rows, seen = [], set()
+    for path in store_files(folder):
+        data = read_list(path)
+        if not data or not os.path.isdir(data.get("folder") or ""):
+            continue
+        # Task files are replaced atomically. Use the snapshot without opening a store lock.
+        s = Store(locate(data["folder"]), write=False)
+        s.data = data
+        for task in s.data["tasks"]:
+            wt = task.get("worktree")
+            if not wt or not os.path.lexists(wt):
+                continue
+            seen.add(os.path.realpath(wt))
+            if task.get("state") == "done" and (task.get("merged") or task.get("nothing_to_merge")):
+                if show_skips or tidy_due(task):
+                    rows.append(finished_worktree(s, task))
+            elif show_skips:
+                rows.append({"task": s.ref(task), "path": wt, "decision": "kept",
+                             "why": "not verified as a finished task with its work saved"})
+    if show_skips:
+        root = Path(WORKTREES)
+        repositories = [root / Path(folder).resolve().name] if folder else sorted(root.glob("*"))
+        for repo in repositories:
+            if repo.is_dir() and not repo.is_symlink():
+                for wt in sorted(repo.iterdir()):
+                    if os.path.realpath(wt) not in seen:
+                        rows.append({"path": str(wt), "decision": "kept", "why": "no verified Shepherdr task owns it"})
+    return rows
+
+
 def cmd_tick(args):
     """Starts queued tasks that can go now and finds merged ones. Cheap when nothing waits; one
     at a time (a second tick while one runs does nothing)."""
+    if getattr(args, "cleanup_preview", False):
+        rows = cleanup_preview(args.folder, show_skips=True)
+        size = sum(row.get("bytes", 0) for row in rows)
+        lines = [f"Would remove {size / 10**9:.3f} GB in total."]
+        lines += [f"{row['decision']}: {row['path']} — " + (row.get("why") or
+                  f"{row['bytes'] / 10**9:.3f} GB; build caches: {', '.join(row['caches']) or 'none'}") for row in rows]
+        say(args, {"bytes": size, "worktrees": rows}, "\n".join(lines))
+        return
     os.makedirs(STORE, exist_ok=True)
     lock = open(os.path.join(STORE, ".tick.lock"), "a")
     try:
@@ -729,6 +772,11 @@ def cmd_tick(args):
         suspend_pass(report, args.folder)
     except Exception as e:  # never stops the queue
         report["suspend_error"] = str(e)
+    try:
+        from .disk_warning import warning_pass
+        warning_pass(report, lambda: cleanup_preview(args.folder))
+    except Exception:
+        report["disk_warning_error"] = "Could not finish the disk warning check."
     try:
         end_done_pass(report, args.folder)
         memory_guard(report)
