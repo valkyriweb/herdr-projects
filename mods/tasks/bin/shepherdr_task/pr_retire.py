@@ -22,20 +22,15 @@ class Keep(Exception):
 
 
 def managed(t):
-    wt = t.get("worktree")
+    # Even paths outside the managed root must not fall through to legacy force-removal/branch deletion.
     pr = t.get("pr") or {}
-    if not (wt and t.get("mode") == "worktree" and pr.get("repo") and pr.get("number")):
-        return False
-    root = Path(WORKTREES)
-    return root in Path(os.path.abspath(wt)).parents or root.resolve() in Path(wt).resolve().parents
+    return bool(t.get("worktree") and t.get("mode") == "worktree" and pr.get("repo") and pr.get("number"))
 
 
 def due(t):
     pr = t.get("pr") or {}
-    if not (t.get("state") == "done" or (pr.get("closed") and t.get("state") in ("ready", "running"))):
-        return False
-    return (managed(t) and not t.get("kept_open") and not t.get("lane") and not t.get("parked_lanes")
-            and now() - (retired_at(pr.get("terminal")) or 0) >= GRACE
+    return (t.get("state") == "done" and managed(t) and not t.get("kept_open") and not t.get("lane")
+            and not t.get("parked_lanes") and now() - (retired_at(pr.get("terminal")) or 0) >= GRACE
             and now() - (t.get("worktree_kept") or 0) >= TIDY_AGAIN_MS and os.path.isdir(t["worktree"]))
 
 
@@ -50,9 +45,11 @@ def retired_at(pr):
         return None
 
 
-def git_result(path, *args):
+def git_result(path, *args, ssh_command=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_QUIET, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_SSH_COMMAND="ssh -o BatchMode=yes")
+    env.update(GIT_QUIET, GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", SSH_ASKPASS_REQUIRE="never")
+    if ssh_command:
+        env["GIT_SSH_COMMAND"] = ssh_command
     return subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", str(path), *args],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=env)
 
@@ -87,8 +84,13 @@ def published(tree, head, branch, base, number):
     # A stale remote-tracking ref is not evidence that the commit still exists upstream.
     # GitHub keeps a read-only PR head ref even when the source branch is deleted. Trust it only if Git advertises it.
     refs = (f"refs/heads/{branch}", f"refs/heads/{base}", f"refs/pull/{number}/head")
-    tips = git(tree, "ls-remote", "--", remote, *refs)
-    for line in tips.splitlines():
+    # Let a repository's configured core.sshCommand win; keep default OpenSSH non-interactive.
+    ssh = git_result(tree, "config", "--get", "core.sshCommand")
+    r = git_result(tree, "ls-remote", "--", remote, *refs,
+                   ssh_command="ssh -o BatchMode=yes" if ssh.returncode == 1 else None)
+    if r.returncode:
+        raise Keep("git ls-remote could not verify the published worktree head")
+    for line in os.fsdecode(r.stdout).splitlines():
         oid, sep, ref = line.partition("\t")
         if sep and ref in refs and OID.fullmatch(oid):
             if oid == head or git_result(tree, "merge-base", "--is-ancestor", head, oid).returncode == 0:
@@ -150,7 +152,7 @@ def clean(tree):
                 raise Keep("worktree contains a mount")
 
 
-def remove(s, t, pr):
+def verify(s, t, pr):
     closed = retired_at(pr)
     if closed is None or now() - closed < GRACE:
         raise Keep("GitHub has not confirmed a merge or closure at least 24 hours ago")
@@ -166,7 +168,12 @@ def remove(s, t, pr):
         raise Keep("local commits are not verified on a live remote ref")
     if head != pr.get("headRefOid"):
         raise Keep("the task branch no longer matches the finished pull request")
-    if identity(main, tree, branch) != head:
+    return main, tree, branch, head
+
+
+def remove(s, t, pr, checked=None):
+    main, tree, branch, head = checked or verify(s, t, pr)
+    if tree != tree.resolve() or identity(main, tree, branch) != head:
         raise Keep("the worktree changed while checking publication")
     idle(tree, s.key(t), t)
     clean(tree)
@@ -175,22 +182,36 @@ def remove(s, t, pr):
         raise Keep("Git did not remove the worktree folder")
 
 
+def signature(t):
+    pr = t.get("pr") or {}
+    return (t.get("id"), t.get("done_at"), t["worktree"], t.get("branch"), t.get("base"), pr.get("repo"), pr.get("number"))
+
+
 def retire(s, report):
     groups = {}
     for t in s.data["tasks"]:
         if due(t):
-            groups.setdefault(t["pr"]["repo"], []).append(t)
+            groups.setdefault(t["pr"]["repo"], []).append((signature(t), dict(t, pr=dict(t["pr"]))))
     if not groups:
         return
+    outcomes = {}
+    errors = (Keep, OSError, subprocess.SubprocessError, RuntimeError)
     with released(s):
-        evidence = {repo: lifecycle(repo, [t["pr"]["number"] for t in tasks]) for repo, tasks in groups.items()}
+        for repo, tasks in groups.items():
+            evidence = lifecycle(repo, [t["pr"]["number"] for _, t in tasks])
+            for key, t in tasks:
+                try:
+                    outcomes[key] = verify(s, t, evidence.get(t["pr"]["number"]))
+                except errors as e:
+                    outcomes[key] = e
     for t in s.data["tasks"]:
-        pr = t.get("pr") or {}
-        if pr.get("repo") not in evidence or not due(t):
+        if not due(t) or (result := outcomes.get(signature(t))) is None:
             continue
         try:
-            remove(s, t, evidence[pr["repo"]].get(pr["number"]))
-        except (Keep, OSError, subprocess.SubprocessError) as e:
+            if isinstance(result, Exception):
+                raise result
+            remove(s, t, None, checked=result)
+        except errors as e:
             t["worktree_kept"] = now()
             report.setdefault("worktrees_kept", []).append({"task": s.ref(t), "why": str(e)})
         else:

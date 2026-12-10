@@ -216,7 +216,7 @@ def facts(s, t, report):
                 pr["checks"] = word
             else:
                 pr.pop("checks", None)
-        t["_pr_fresh"] = not problem and not pr_pending(v) and not needs_approval(v) and not missing
+        t["_pr_fresh"] = not problem and not v.get("checks_unknown") and not pr_pending(v) and not needs_approval(v) and not missing
         # Ready only once its checks are done and GitHub knows it can merge (SHEP-175): Working till then.
         if (v.get("mergeable") or "").upper() == "MERGEABLE" and v.get("headRefOid"):
             pr["mergeable_head"] = v["headRefOid"]  # #1151: its later brief UNKNOWNs are no wait
@@ -434,11 +434,10 @@ def heads_up(s, t, report):
         report.setdefault("collides", []).append(s.ref(t))
 
 
-def prefetch(s, opened_by_repo=None):
-    """Batch open PRs for this tick, with the task list's lock released (#1490).
-    Read terminal metadata only for newly absent PRs and never infer closure from a failed batch."""
-    if opened_by_repo is None:
-        opened_by_repo = {}
+def prefetch(s, pr_reads=None):
+    """Batch tracked PR numbers and branch discovery with the task list's lock released (#1490)."""
+    if pr_reads is None:
+        pr_reads = {}
     asks = []
     for t in s.data["tasks"]:
         if not (t.get("worktree") and t["state"] in ("running", "ready")):
@@ -465,24 +464,24 @@ def prefetch(s, opened_by_repo=None):
     with released(s):
         for target, tasks in groups.items():
             key = target.lower()
-            if key not in opened_by_repo:
-                opened_by_repo[key] = pull_batch.open_pulls(target)
-            opened = opened_by_repo[key]
-            missing = [p["number"] for t in tasks if (p := t.get("pr")) and not p.get("terminal")
-                       and opened is not None and p["number"] not in opened]
-            terminal = pull_batch.lifecycle(target, missing)
+            cached = pr_reads.setdefault(("views", key), {})
+            needed = {p["number"] for t in tasks if (p := t.get("pr")) and p["number"] not in cached}
+            if needed:
+                read = pull_batch.views(target, needed)
+                cached.update({n: read.get(n) for n in needed})
+            if any(not t.get("pr") for t in tasks) and ("open", key) not in pr_reads:
+                pr_reads[("open", key)] = pull_batch.open_pulls(target)
+            opened = pr_reads.get(("open", key))
             for t in tasks:
                 pr = t.get("pr")
                 if not pr:
-                    found[("branch", target, t["branch"])] = next((p for p in (opened or {}).values()
-                        if not p.get("isCrossRepository") and p["headRefName"] == t["branch"]
-                        and p["baseRefName"] == (t.get("base") or "main")), None)
+                    if opened is not None:
+                        found[("branch", target, t["branch"])] = next((p for p in opened.values()
+                            if not p.get("isCrossRepository") and p["headRefName"] == t["branch"]
+                            and p["baseRefName"] == (t.get("base") or "main")), None)
                     continue
                 n = pr["number"]
-                v = None if opened is None else opened.get(n) or terminal.get(n) or pr.get("terminal")
-                # An OPEN result from the lifecycle read (e.g. a just-reopened PR) has no check data.
-                if v and v.get("state") == "OPEN" and n not in opened:
-                    v = None
+                v = cached[n]
                 found[("view", target, n)] = v
                 if not v or v.get("state") != "OPEN":
                     continue
@@ -511,11 +510,11 @@ def stack_pass(s, t, report):
         **{k: res[k] for k in ("rebased", "conflict", "todo", "told", "pr_error") if res.get(k)}})
 
 
-def tick_store(s, report, opened_by_repo=None):
+def tick_store(s, report, pr_reads=None):
     """One folder's turn: Ready tasks back at work are Working again, merged tasks become done,
     auto-merges go when they can, and queued tasks start once what they wait for is done."""
     try:
-        found = prefetch(s, opened_by_repo)
+        found = prefetch(s, pr_reads)
     except Exception as e:  # never stops the tick: each asks under the lock as before
         report.setdefault("github_error", []).append(f"prefetch: {e}")
         found = {}
@@ -915,7 +914,7 @@ def cmd_tick(args):
         archive_pass(report, args.folder)
     except Exception as e:  # never stops the queue
         report["archive_error"] = str(e)
-    opened_by_repo = {}
+    pr_reads = {}
     for p in store_files(args.folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []
@@ -923,7 +922,7 @@ def cmd_tick(args):
                 t.get("state") in ("queued", "scheduled", "ready") or (t.get("worktree") and t.get("state") == "running") for t in tasks)):
             continue
         with Store(locate(d["folder"])) as s:
-            tick_store(s, report, opened_by_repo)
+            tick_store(s, report, pr_reads)
     try:
         news_pass(report, args.folder)
     except Exception as e:  # never stops the queue

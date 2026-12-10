@@ -1,4 +1,5 @@
 import home_guard  # noqa: F401
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -98,6 +99,53 @@ class Retirement(unittest.TestCase):
         self.now += 1
         self.assertTrue(pr_retire.due(self.task))
 
+    def test_closed_pr_keeps_ready_or_working_task(self):
+        self.task["pr"].update(closed=True, terminal=self.terminal("CLOSED"))
+        with mock.patch.object(pr_retire, "lifecycle") as read:
+            for state in ("ready", "running"):
+                self.task["state"] = state
+                self.assertFalse(pr_retire.due(self.task))
+                pr_retire.retire(self.store, {})
+        read.assert_not_called()
+        self.assertTrue(self.tree.exists())
+
+    def test_reopened_task_stays_when_store_lock_is_released_for_publication(self):
+        unlocked = False
+
+        @contextmanager
+        def released():
+            nonlocal unlocked
+            unlocked = True
+            yield
+            unlocked = False
+            self.task["state"] = "running"
+
+        self.store.released = released
+        published = pr_retire.published
+
+        def verify_publication(*args):
+            self.assertTrue(unlocked)
+            return published(*args)
+
+        with mock.patch.object(pr_retire, "lifecycle", return_value={1: self.terminal()}), \
+                mock.patch.object(pr_retire, "published", side_effect=verify_publication) as seen:
+            pr_retire.retire(self.store, {})
+        seen.assert_called_once()
+        self.assertTrue(self.tree.exists())
+
+    def test_custom_root_never_falls_through_to_legacy_branch_deletion(self):
+        with mock.patch.object(pr_retire, "WORKTREES", str(self.root / "different-root")):
+            self.task["merged"] = True
+            self.assertFalse(github.tidy_due(self.task))
+            with mock.patch.object(github, "remove_worktree") as eager:
+                github.finish(self.store, self.task, quiet=True)
+                eager.assert_not_called()
+            github.drop_branch(self.store, self.task)
+            with self.assertRaisesRegex(pr_retire.Keep, "not a managed linked worktree"):
+                pr_retire.remove(self.store, self.task, self.terminal())
+        self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/task"), self.closed_head)
+        self.assertTrue(self.tree.exists())
+
     def test_no_proven_terminal_pr_or_less_than_24h_is_never_removed(self):
         for pr in (None, {"state": "OPEN"}, self.terminal("CLOSED", age=pr_retire.GRACE - 1),
                    {"state": "MERGED", "mergedAt": "invalid"}):
@@ -133,30 +181,55 @@ class Retirement(unittest.TestCase):
 
 
 class Batch(unittest.TestCase):
-    def test_open_only_and_checks_paged_by_repository_without_rest(self):
-        p = {"number": 7, "state": "OPEN", "headRefOid": "sha", "statusCheckRollup": None,
-             "commits": {"nodes": [{"commit": {"oid": "sha", "checkSuites": {"totalCount": 1,
-                         "nodes": [{"status": "QUEUED", "workflowRun": {"id": "run"}}]}}}]}}
+    def result(self, *, errors=None, **rows):
+        data = {"data": {"repository": rows}}
+        if errors:
+            data["errors"] = errors
+        return not errors, json.dumps(data), ""
 
+    def test_branch_discovery_pages_without_checks_or_rest(self):
         def page(more, *rows):
             return {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": more}, "nodes": rows}}}}
 
-        pages = [page(True, {"number": 6, "state": "MERGED"}), page(False, p)]
+        pages = [page(True, {"number": 6, "state": "MERGED"}), page(False, {"number": 7, "state": "OPEN"})]
         with mock.patch.object(pull_batch, "gh", return_value=(True, json.dumps(pages), "")) as gh:
-            rows = pull_batch.open_pulls("o/r")
-        self.assertEqual(list(rows), [7])
-        self.assertTrue(rows[7]["runs_pending"])
-        self.assertEqual(gh.call_count, 1)
+            self.assertEqual(list(pull_batch.open_pulls("o/r")), [7])
+        gh.assert_called_once()
         self.assertEqual(gh.call_args.args[:4], ("api", "graphql", "--paginate", "--slurp"))
         self.assertIn("states: [OPEN]", gh.call_args.args[-1])
+        self.assertNotIn("statusCheckRollup", gh.call_args.args[-1])
         with mock.patch.object(pull_batch, "gh", return_value=(True, json.dumps(pages[:1]), "")):
             self.assertIsNone(pull_batch.open_pulls("o/r"))
 
-    def test_lifecycle_batches_ids_without_checks_or_guessing_closed(self):
+    def test_lifecycle_keeps_valid_aliases_from_gh_nonzero_partial_result(self):
         evidence = {"state": "CLOSED", "closedAt": "2026-12-10T10:00:00Z"}
-        data = {"data": {"repository": {"p2": evidence, "p3": None}}}
-        with mock.patch.object(pull_batch, "gh", return_value=(True, json.dumps(data), "")) as gh:
-            self.assertEqual(pull_batch.lifecycle("o/r", [2, 3, 2]), {2: evidence, 3: None})
+        data = self.result(p2=evidence, p3=None, errors=[{"type": "NOT_FOUND", "path": ["repository", "p3"]}])
+        with mock.patch.object(pull_batch, "gh", return_value=data) as gh:
+            self.assertEqual(pull_batch.lifecycle("o/r", [2, 3, 2]), {2: evidence})
         query = gh.call_args.args[-1]
         self.assertEqual(query.count("pullRequest(number:"), 2)
         self.assertNotIn("statusCheckRollup", query)
+
+    def test_only_open_tracked_prs_read_checks_and_permission_errors_keep_state(self):
+        meta = self.result(p1={"state": "MERGED"}, p2={"state": "OPEN", "headRefOid": "sha"},
+                           p3={"state": "OPEN", "headRefOid": "sha"}, p4={"state": "CLOSED"})
+        check = {"headRefOid": "sha", "statusCheckRollup": None, "commits": {"nodes": [{"commit": {"oid": "sha",
+                 "checkSuites": {"totalCount": 1, "nodes": [{"status": "QUEUED", "workflowRun": {"id": "run"}}]}}}]}}
+        ext = self.result(p2=None, p3=check, errors=[{"type": "FORBIDDEN", "path": ["repository", "p2", "statusCheckRollup"]}])
+        with mock.patch.object(pull_batch, "gh", side_effect=[meta, ext]) as gh:
+            rows = pull_batch.views("o/r", [1, 2, 3, 4])
+        self.assertEqual(rows[1], {"state": "MERGED"})
+        self.assertEqual(rows[4], {"state": "CLOSED"})
+        self.assertEqual(rows[2]["state"], "OPEN")
+        self.assertTrue(rows[2]["checks_unknown"])
+        self.assertNotIn("runs_pending", rows[2])  # unavailable checks are not necessarily running
+        self.assertNotIn("checks_unknown", rows[3])
+        self.assertTrue(rows[3]["runs_pending"])
+        self.assertEqual([c.args[-1].count("pullRequest(number:") for c in gh.call_args_list], [4, 2])
+        with mock.patch.object(pull_batch, "gh", side_effect=[meta, self.result(p2=dict(check, headRefOid="new"), p3=check)]):
+            self.assertTrue(pull_batch.views("o/r", [1, 2, 3, 4])[2]["checks_unknown"])
+
+    def test_alias_batches_are_bounded(self):
+        with mock.patch.object(pull_batch, "gh", return_value=self.result()) as gh:
+            self.assertEqual(pull_batch.lifecycle("o/r", range(1, 45)), {})
+        self.assertEqual([c.args[-1].count("pullRequest(number:") for c in gh.call_args_list], [20, 20, 4])
