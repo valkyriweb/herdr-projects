@@ -152,7 +152,8 @@ def pr_push(s, task, repo):
     pr = task.get("pr") or {}
     to = pr.get("branch") or br
     protected = {task.get("base") or "main"}
-    if configured_push_remote(s) is not None:
+    configured = configured_push_remote(s) is not None
+    if configured:
         target = remote_github(wt, remote)
         if not repo or repo.lower() != target.lower() or (pr.get("repo") or target).lower() != target.lower():
             raise Fail(f"The task's pull request isn't in {target}, the repository for tasks.pushRemote ({remote}).")
@@ -187,8 +188,13 @@ def pr_push(s, task, repo):
     expected = (pr.get("lease") or tracking) if to != br else ("" if gone else tracking)
     # Older taken PRs may have no saved tip and no tracking ref. Git can still push a fast-forward.
     lease = [f"--force-with-lease={ref}:{expected}"] if to == br or expected else []
+    if configured and not pr.get("number"):
+        # A board may have switched remotes since this local branch was made. Do not rewrite a
+        # pre-existing branch at the new destination unless a PR in that repo was already attached.
+        lease = [f"--force-with-lease={ref}:"] if gone else []
+    flags = ["--no-follow-tags"] if configured else []
     with released(s):
-        ok, out, err = git(wt, "push", *lease, *(["-u"] if to == br else []), remote, f"refs/heads/{br}:{ref}")
+        ok, out, err = git(wt, "push", *flags, *lease, *(["-u"] if to == br else []), remote, f"refs/heads/{br}:{ref}")
     if not ok:
         raise Fail(f"Couldn't push {br}" + (f" to {to}" if to != br else "") + f": {push_error(out, err)}")
     current = task.get("pr") or {}
@@ -942,8 +948,9 @@ def update_main(s, task):
         if not target or target.lower() != ((task.get("pr") or {}).get("repo") or "").lower():
             return
     remote = task_remote(s)
-    if not git(main, "fetch", remote, base)[0]:
-        return
+    fetched, _, _ = git(main, "fetch", remote, base)
+    if configured_push_remote(s) is not None and (not fetched or git(main, "config", "--get", f"branch.{base}.remote")[1] != remote):
+        return  # Never advance an unrelated checkout whose same-named branch follows upstream.
     ok, cur, _ = git(main, "symbolic-ref", "--short", "HEAD")
     if ok and cur == base and not git(main, "status", "--porcelain", "--untracked-files=no")[1]:
         git(main, "merge", "--ff-only", f"{remote}/{base}")
@@ -1122,7 +1129,8 @@ def finish(s, task, even_if_busy=False, quiet=False):
     if not quiet:
         after_accept(s, task)
     from .pr_retire import managed
-    if not task.get("worktree") or managed(task) or mid_turn(s, task) or (not even_if_busy and any(agent_running(k) for k in live_agents(s.key(task)))):
+    if (not task.get("worktree") or managed(task) or configured_push_remote(s) is not None or mid_turn(s, task)
+            or (not even_if_busy and any(agent_running(k) for k in live_agents(s.key(task))))):
         return
     remove_worktree(s, task)
 
@@ -1298,7 +1306,7 @@ def tidy_done(s, t, report=None):
     """Removes a Done task's leftover worktree and branch (remove_worktree()) when no terminal is
     live in it (neither the task's own nor any other with its folder there) and its branch has
     nothing new since its work merged. True when removed."""
-    if not tidy_due(t):
+    if not tidy_due(t) or configured_push_remote(s) is not None:
         return False
     wt, br, main = t["worktree"], t.get("branch"), s.loc["folder"]
     terms = hc_json("ls")

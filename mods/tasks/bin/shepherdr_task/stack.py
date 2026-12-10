@@ -11,7 +11,7 @@ import shlex
 from .base import Fail, git, now
 from .settings import configured_push_remote
 from .github import base_tip_ref, gh, github, pr_push, released, task_remote
-from .launch import current_base, git_quick
+from .launch import current_base, fresh_start, git_quick, local_task_base
 
 GH_EVERY = 5 * 60000  # how often a stacked task's base branch is looked up on GitHub (the tick)
 
@@ -92,10 +92,15 @@ def move(s, t, into, tip=None, rebase=True):
     wt = t.get("worktree") if t.get("mode") == "worktree" else None
     started = bool(wt and t.get("branch"))
     pr = t.get("pr") or t.get("pr_seen") or {}
-    if pr.get("repo") and not pr.get("closed") and not t.get("merged") and configured_push_remote(s) is not None:
-        target = github(s)
-        if not target or target.lower() != pr["repo"].lower():
-            raise Fail("Can't retarget a pull request outside the repository for tasks.pushRemote.")
+    target_ref = None
+    if configured_push_remote(s) is not None:
+        if pr.get("repo") and not pr.get("closed") and not t.get("merged"):
+            target = github(s)
+            if not target or target.lower() != pr["repo"].lower():
+                raise Fail("Can't retarget a pull request outside the repository for tasks.pushRemote.")
+        if not local_task_base(s, t, into):
+            with released(s):
+                target_ref = fresh_start(main, into, task_remote(s), require_remote=True)
     fork = fork_point(s, t, tip, old) if started else None
     t.pop("base_by", None)
     if started:
@@ -118,7 +123,7 @@ def move(s, t, into, tip=None, rebase=True):
             res["pr_error"] = err or "gh pr edit failed"
     if not started or not os.path.isdir(wt):
         return res
-    ref = base_tip_ref(s, t, fetch=True) or into
+    ref = target_ref or base_tip_ref(s, t, fetch=True) or into
     target = ref.replace("refs/remotes/", "").replace("refs/heads/", "")
     res["command"] = command(target, fork)
     if not rebase:

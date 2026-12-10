@@ -239,7 +239,8 @@ def set_base(s, t, base, space=None, new=False, args=None):
         if t["state"] == "done":
             raise Fail(f"{s.name(t)} is done; its base can't change now.")
         main = s.loc["folder"]
-        base = base or board_base(s, t.get("space")) or current_base(main)
+        configured = configured_push_remote(s) is not None
+        base = base or (board_base(s, t.get("space")) if configured else current_base(main))
         if base == t.get("base"):
             return None
         base_ref(main, base, task_remote(s))
@@ -1991,6 +1992,9 @@ def own_open_pr(s, t):
         return None
     found = pr_for_branch(t, repo)
     if not found:
+        if configured_push_remote(s) is not None and not (t.get("nothing_to_merge") and in_base(s, t)):
+            raise Fail(f"No open pull request for {s.name(t)} could be verified in {repo}; nothing merged. "
+                       "Run ready again to push it and open its pull request.")
         return None
     if found.get("headRefOid") != branch_tip(s, t):
         raise Fail(f"{s.name(t)} has pull request #{found['number']} open on GitHub, but not at its branch's newest commit "

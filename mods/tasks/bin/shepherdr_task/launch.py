@@ -789,6 +789,11 @@ def board_base(s, space=None):
                f"git remote set-head {remote} --auto after fetching it.")
 
 
+def local_task_base(s, task, base):
+    return any(t is not task and t.get("branch") == base and t.get("mode") == "worktree"
+               for t in s.data.get("tasks", []))
+
+
 def fresh_start(main, base, remote=None, require_remote=False):
     """Where a new worktree on `base` starts (#574): the base fetched from the remote first, so a
     task branches from the latest even when others merge on GitHub. The remote's when it holds
@@ -800,10 +805,8 @@ def fresh_start(main, base, remote=None, require_remote=False):
     if require_remote:
         if branch_problem(main, base):
             raise Fail(f"{base!r} isn't a valid task base branch.")
-        if remote not in git(main, "remote")[1].split():
-            raise Fail(f"tasks.pushRemote ({remote}) is not a Git remote in this repository.")
         if not git_quick(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{base}:{theirs}")[0]:
-            raise Fail(f"Couldn't fetch {base} from {remote}; no worktree was created.")
+            raise Fail(f"Couldn't fetch {base} from {remote}.")
         return theirs
     if remote not in git(main, "remote")[1].split() or not git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{base}")[0]:
         return base
@@ -919,9 +922,7 @@ def folder_for(s, task):
     if configured:
         base = own or board_base(s, task.get("space"))
         # An explicit stack can start on another local task's not-yet-published branch.
-        local_stack = task.get("base_by") != "space" and own and any(
-            t is not task and t.get("branch") == own and t.get("mode") == "worktree" for t in s.data.get("tasks", []))
-        deployment = not local_stack
+        deployment = not (task.get("base_by") != "space" and own and local_task_base(s, task, own))
     else:
         base = base_ref(main, own) if own else current_base(main)
         deployment = False

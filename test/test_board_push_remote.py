@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mods/tasks/bin"))
-from shepherdr_task import commands, github, launch, settings
+from shepherdr_task import commands, github, launch, settings, stack
 from shepherdr_task.base import Fail
 
 
@@ -36,7 +36,8 @@ class BoardPushRemote(unittest.TestCase):
         self.git(self.main, "branch", "-f", "deploy", "main")  # same-name local branch diverges from the fork
         self.origin_tip = self.git(self.main, "rev-parse", "HEAD")
         self.config = self.root / "settings.json"
-        self.store = SimpleNamespace(loc={"folder": str(self.main), "kind": "repo"}, data={"tasks": []}, ref=lambda _: "REPO-1")
+        self.store = SimpleNamespace(loc={"folder": str(self.main), "kind": "repo"}, data={"tasks": []},
+                                     ref=lambda _: "REPO-1", name=lambda t: t["title"])
         for module, field, value in ((settings, "SETTINGS", str(self.config)),
                                      (launch, "WORKTREES", str(self.root / "worktrees"))):
             patch = mock.patch.object(module, field, value)
@@ -115,11 +116,43 @@ class BoardPushRemote(unittest.TestCase):
             cli.assert_not_called()
             self.assertEqual(self.git(self.main, "ls-remote", "fork", "refs/heads/task/test"), "")
             del task["pr"]
+            self.git(self.main, "push", "-q", "fork", "main:refs/heads/task/test")
+            with self.assertRaisesRegex(Fail, "Couldn't push task/test"):
+                github.pr_open(self.store, task, "example/fork")
+            self.assertEqual(self.git(self.fork, "rev-parse", "refs/heads/task/test"), self.origin_tip)
+            self.git(self.fork, "update-ref", "-d", "refs/heads/task/test")
             self.assertEqual(github.pr_open(self.store, task, "example/fork")["repo"], "example/fork")
             create = cli.call_args_list[-1].args
             self.assertEqual(create[:8], ("pr", "create", "--repo", "example/fork", "--head", "task/test", "--base", "deploy"))
         self.assertEqual(self.git(self.main, "ls-remote", "origin", "refs/heads/task/test"), "")
         self.assertEqual(self.git(self.fork, "rev-parse", "refs/heads/task/test"), self.git(path, "rev-parse", "HEAD"))
+
+    def test_unverified_pr_does_not_fall_back_to_local_merge_or_legacy_cleanup(self):
+        self.configure(pushRemote="fork", base="deploy")
+        task = self.new_task()
+        launch.folder_for(self.store, task)
+        with mock.patch.object(commands, "github", return_value="example/fork"), \
+                mock.patch.object(commands, "pr_for_branch", return_value=None), \
+                mock.patch.object(github, "remove_worktree") as cleanup:
+            with self.assertRaisesRegex(Fail, "nothing merged"):
+                commands.own_open_pr(self.store, task)
+            task.update(merged=True)
+            github.finish(self.store, task, quiet=True)
+            self.assertFalse(github.tidy_done(self.store, task))
+            cleanup.assert_not_called()
+        self.assertTrue(Path(task["worktree"]).is_dir())
+
+    def test_restack_unavailable_fork_base_does_not_retarget(self):
+        self.configure(pushRemote="fork", base="deploy")
+        task = self.new_task()
+        launch.folder_for(self.store, task)
+        task["pr"] = {"repo": "example/fork", "number": 7}
+        old = dict(task)
+        with mock.patch.object(stack, "github", return_value="example/fork"), mock.patch.object(stack, "gh") as gh:
+            with self.assertRaisesRegex(Fail, "Couldn't fetch main from fork"):
+                stack.move(self.store, task, "main")
+            gh.assert_not_called()
+            self.assertEqual(task, old)
 
     def test_git_fetch_and_push_urls_must_belong_to_the_same_github_repo(self):
         self.configure(pushRemote="fork", base="deploy")
