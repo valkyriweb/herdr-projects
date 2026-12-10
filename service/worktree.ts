@@ -50,8 +50,9 @@ function cached<T>(hub: Hub, key: string, run: () => Promise<T>): Promise<T> {
 
 function graphql(sh: Runner, repo: string, text: string, pages = false) {
   const [owner, name] = repo.split("/");
+  // The repository is explicit. A missing first requester's worktree must not poison its siblings' batch.
   return sh(["gh", "api", "graphql", ...(pages ? ["--paginate", "--slurp"] : []),
-    "-f", "owner=" + owner, "-f", "name=" + name, "-f", "query=" + text]);
+    "-f", "owner=" + owner, "-f", "name=" + name, "-f", "query=" + text], "/");
 }
 
 function ghError(r: Awaited<ReturnType<Runner>>) {

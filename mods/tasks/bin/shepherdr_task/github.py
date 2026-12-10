@@ -478,6 +478,8 @@ def check_rows(repo, sha):
 def note_checks(s, task, v):
     """Remembers on the folder's task list whether its GitHub checks could be read (`shepherdr doctor` warns while
     they can't), and on the task's pull request (the Accept card says so)."""
+    if v.get("checks_incomplete"):
+        return  # A timeout, truncation or racing head says nothing about the token's permissions.
     pr = task.get("pr") or {}
     if v.get("checks_unknown"):
         if not pr.get("checks_unknown"):

@@ -12,8 +12,8 @@ const where = { folder: "/work/one", machine: null, pr: { number: 1, repo: "o/r"
 const known = (number: number) => ({ ...where, pr: { ...where.pr, number } });
 
 test("only requested PR numbers read checks, coalesced by repository and machine; branch discovery is cheap", async () => {
-  const calls: { argv: string[]; on?: string }[] = [];
-  const hub = { call: async (_: string, p: { argv: string[]; on?: string }) => {
+  const calls: { argv: string[]; cwd: string; on?: string }[] = [];
+  const hub = { call: async (_: string, p: { argv: string[]; cwd: string; on?: string }) => {
     calls.push(p);
     if (p.argv[1] === "repo") return { code: 0, stdout: Buffer.from("o/r\n").toString("base64") };
     if (p.argv.includes("--paginate")) return { code: 0, stdout: output([page(true, pr(1)), page(false, pr(3), pr(5))]) };
@@ -40,6 +40,7 @@ test("only requested PR numbers read checks, coalesced by repository and machine
   expect(queries()[1].argv.at(-1)).not.toContain("statusCheckRollup");
   await worktree(hub, { ...where, machine: "other" }, "pr");
   expect(queries().map(x => x.on)).toEqual([undefined, undefined, "other"]);
+  expect(queries().map(x => x.cwd)).toEqual(["/", "/", "/"]);
 });
 
 test("a failed batch is shared and not replaced by per-PR requests", async () => {

@@ -1,7 +1,7 @@
 """Repository-sized pull request reads for the scheduler. Explicit actions still verify their own PR."""
 import json
 
-from .github import gh, latest_checks
+from .github import check_rows, gh, latest_checks, pr_pending, runs_pending
 
 
 # Only branch discovery needs an open-PR listing. The expensive fields are read only for tracked PRs.
@@ -60,7 +60,13 @@ def open_pulls(repo):
         return None
 
 
-def by_number(repo, numbers, fields):
+def permission_error(error):
+    message = str(error.get("message") or "").lower()
+    return "rate limit" not in message and (error.get("type") in ("FORBIDDEN", "INSUFFICIENT_SCOPES")
+            or "resource not accessible" in message or "insufficient scope" in message)
+
+
+def by_number(repo, numbers, fields, denied_ids=None):
     ids = sorted({n for n in numbers if type(n) is int and 0 < n <= 2_147_483_647})
     found = {}
     for i in range(0, len(ids), BATCH):
@@ -69,16 +75,20 @@ def by_number(repo, numbers, fields):
         raw = query(repo, "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
                     + aliases + " } }")
         try:
-            rows = raw["data"]["repository"]
-            # A pathless error or a repository-level error cannot be assigned to just one PR.
-            paths = [e.get("path") or [] for e in (raw.get("errors") or [])]
-            if any(len(p) < 2 or p[0] != "repository" for p in paths):
+            errors = [(e.get("path") or [], e) for e in (raw.get("errors") or [])]
+            # A pathless or repository-level error cannot be assigned to just one PR.
+            if any(len(p) < 2 or p[0] != "repository" for p, _ in errors):
+                if denied_ids is not None and all(permission_error(e) for _, e in errors):
+                    denied_ids.update(chunk)
                 continue
-            failed = {p[1] for p in paths}
+            rows = (raw.get("data") or {}).get("repository") or {}
             for n in chunk:
                 key = f"p{n}"
-                if key not in failed and isinstance(row := rows.get(key), dict):
+                failed = [(p, e) for p, e in errors if p[1] == key]
+                if not failed and isinstance(row := rows.get(key), dict):
                     found[n] = row
+                elif failed and denied_ids is not None and all(permission_error(e) for _, e in failed):
+                    denied_ids.add(n)
         except (KeyError, TypeError, AttributeError):
             continue
     return found
@@ -91,13 +101,23 @@ def lifecycle(repo, numbers):
 
 def views(repo, numbers):
     rows = {n: p for n, p in by_number(repo, numbers, VIEW).items() if p.get("state") in ("OPEN", "MERGED", "CLOSED")}
-    checks = by_number(repo, (n for n, row in rows.items() if row.get("state") == "OPEN"), CHECKS)
+    denied_ids = set()
+    checks = by_number(repo, (n for n, row in rows.items() if row["state"] == "OPEN"), CHECKS, denied_ids)
     for n, row in rows.items():
-        if row.get("state") != "OPEN":
+        if row["state"] != "OPEN":
+            continue
+        head = row.get("headRefOid")
+        if n in denied_ids and head:
+            # SHEP-179: some tokens cannot read GraphQL's checks, but can still read them over REST.
+            rest, whole = check_rows(repo, head)
+            row["statusCheckRollup"] = latest_checks(rest)
+            if not whole:
+                row["checks_unknown"] = True
+            if whole and not pr_pending(row) and runs_pending(repo, head):
+                row["runs_pending"] = True
             continue
         try:
             c = checks[n]
-            head = row["headRefOid"]
             rollup = c["statusCheckRollup"]
             contexts = rollup["contexts"] if rollup else {"totalCount": 0, "nodes": []}
             commit, = c["commits"]["nodes"]
@@ -113,6 +133,6 @@ def views(repo, numbers):
             ])
             row["runs_pending"] = any(x.get("workflowRun") and x["status"] != "COMPLETED" for x in nodes)
         except (KeyError, TypeError, ValueError, AttributeError):
-            # Keep state and merge/closure readable without the checks permissions. Unknown is never green.
-            row["checks_unknown"] = True
+            # Transport errors, truncation and moving heads are not permissions errors or green checks.
+            row.update(checks_incomplete=True, runs_pending=True)
     return rows

@@ -65,8 +65,9 @@ def identity(main, tree, branch):
     out = git(main, "worktree", "list", "--porcelain", "-z")
     for record in out.rstrip("\0").split("\0\0"):
         fields = record.split("\0")
-        if len(fields) == 3 and fields[0] == f"worktree {tree}" and fields[2] == f"branch refs/heads/{branch}":
-            head = fields[1].removeprefix("HEAD ")
+        if (len(fields) == 3 and fields[0] == f"worktree {tree}" and fields[1].startswith("HEAD ")
+                and fields[2] == f"branch refs/heads/{branch}"):
+            head = fields[1][len("HEAD "):]
             if OID.fullmatch(head) and git(tree, "rev-parse", "--show-toplevel", "HEAD").splitlines() == [str(tree), head]:
                 gitdir = Path(git(tree, "rev-parse", "--absolute-git-dir").strip())
                 common = Path(git(main, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
@@ -104,7 +105,9 @@ def idle(tree, key, task):
         raise Keep("could not verify live terminals")
 
     def inside(path):
-        p = Path(os.path.realpath(path)).as_posix().removeprefix("/System/Volumes/Data")
+        p = Path(os.path.realpath(path)).as_posix()
+        if p.startswith("/System/Volumes/Data/"):
+            p = p[len("/System/Volumes/Data"):]
         return p == str(tree) or p.startswith(str(tree) + "/")
 
     addresses = {a["address"] for a in (task.get("agents") or []) + (task.get("reviewers") or []) if a.get("address")}
@@ -164,10 +167,10 @@ def verify(s, t, pr):
     head = identity(main, tree, branch)
     idle(tree, s.key(t), t)
     clean(tree)
-    if not published(tree, head, branch, t.get("base") or "main", t["pr"]["number"]):
-        raise Keep("local commits are not verified on a live remote ref")
     if head != pr.get("headRefOid"):
         raise Keep("the task branch no longer matches the finished pull request")
+    if not published(tree, head, branch, t.get("base") or "main", t["pr"]["number"]):
+        raise Keep("local commits are not verified on a live remote ref")
     return main, tree, branch, head
 
 

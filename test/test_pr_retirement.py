@@ -167,7 +167,13 @@ class Retirement(unittest.TestCase):
         self.git(self.tree, "commit", "--allow-empty", "-qm", "not pushed")
         self.git(self.tree, "update-ref", "refs/remotes/origin/task", "HEAD")
         with self.assertRaisesRegex(pr_retire.Keep, "not verified on a live remote"):
-            pr_retire.remove(self.store, self.task, self.terminal())
+            pr_retire.remove(self.store, self.task, dict(self.terminal(), headRefOid=self.git(self.tree, "rev-parse", "HEAD")))
+        self.assertTrue(self.tree.exists())
+
+    def test_keeps_worktree_when_a_process_has_its_cwd_there(self):
+        with mock.patch.object(pr_retire, "_cwds", return_value=[(1, 0, "shell", str(self.tree / "child"))]):
+            with self.assertRaisesRegex(pr_retire.Keep, "a process uses the worktree"):
+                pr_retire.remove(self.store, self.task, self.terminal())
         self.assertTrue(self.tree.exists())
 
     def test_keeps_worktree_when_terminal_is_live_or_git_locked(self):
@@ -216,8 +222,10 @@ class Batch(unittest.TestCase):
         check = {"headRefOid": "sha", "statusCheckRollup": None, "commits": {"nodes": [{"commit": {"oid": "sha",
                  "checkSuites": {"totalCount": 1, "nodes": [{"status": "QUEUED", "workflowRun": {"id": "run"}}]}}}]}}
         ext = self.result(p2=None, p3=check, errors=[{"type": "FORBIDDEN", "path": ["repository", "p2", "statusCheckRollup"]}])
-        with mock.patch.object(pull_batch, "gh", side_effect=[meta, ext]) as gh:
+        with mock.patch.object(pull_batch, "gh", side_effect=[meta, ext]) as gh, \
+                mock.patch.object(pull_batch, "check_rows", return_value=([], False)) as rest:
             rows = pull_batch.views("o/r", [1, 2, 3, 4])
+        rest.assert_called_once_with("o/r", "sha")
         self.assertEqual(rows[1], {"state": "MERGED"})
         self.assertEqual(rows[4], {"state": "CLOSED"})
         self.assertEqual(rows[2]["state"], "OPEN")
@@ -226,8 +234,13 @@ class Batch(unittest.TestCase):
         self.assertNotIn("checks_unknown", rows[3])
         self.assertTrue(rows[3]["runs_pending"])
         self.assertEqual([c.args[-1].count("pullRequest(number:") for c in gh.call_args_list], [4, 2])
-        with mock.patch.object(pull_batch, "gh", side_effect=[meta, self.result(p2=dict(check, headRefOid="new"), p3=check)]):
-            self.assertTrue(pull_batch.views("o/r", [1, 2, 3, 4])[2]["checks_unknown"])
+        with mock.patch.object(pull_batch, "gh", side_effect=[meta, self.result(p2=dict(check, headRefOid="new"), p3=check)]), \
+                mock.patch.object(pull_batch, "check_rows") as rest:
+            moved = pull_batch.views("o/r", [1, 2, 3, 4])[2]
+        rest.assert_not_called()
+        self.assertTrue(moved["checks_incomplete"])
+        self.assertTrue(moved["runs_pending"])
+        self.assertNotIn("checks_unknown", moved)
 
     def test_alias_batches_are_bounded(self):
         with mock.patch.object(pull_batch, "gh", return_value=self.result()) as gh:
