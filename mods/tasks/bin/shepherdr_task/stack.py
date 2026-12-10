@@ -10,7 +10,7 @@ import shlex
 
 from .base import Fail, git, now
 from .settings import configured_push_remote
-from .github import base_tip_ref, gh, github, local_task_base, pr_push, released, task_remote
+from .github import base_tip_ref, gh, github, local_task_base, pr_push, released, require_task_route, task_remote
 from .launch import current_base, fresh_start, git_quick
 
 GH_EVERY = 5 * 60000  # how often a stacked task's base branch is looked up on GitHub (the tick)
@@ -88,6 +88,7 @@ def move(s, t, into, tip=None, rebase=True):
     """Moves t onto base `into`: its record and its pull request's base, then (a started one, rebase allowed, nothing
     uncommitted) its branch, rebased with only its own commits and pushed when its pull request is open. Returns
     {from, to, fork, command, rebased (its new tip) | conflict (files) | todo (why it wasn't rebased), pr_error}."""
+    require_task_route(s, t)
     main, old = s.loc["folder"], t.get("base")
     wt = t.get("worktree") if t.get("mode") == "worktree" else None
     started = bool(wt and t.get("branch"))

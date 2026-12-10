@@ -127,6 +127,30 @@ class BoardPushRemote(unittest.TestCase):
         self.assertEqual(self.git(self.main, "ls-remote", "origin", "refs/heads/task/test"), "")
         self.assertEqual(self.git(self.fork, "rev-parse", "refs/heads/task/test"), self.git(path, "rev-parse", "HEAD"))
 
+    def test_failed_pr_creation_allows_rebase_but_removing_route_never_pushes_upstream(self):
+        self.configure(pushRemote="fork", base="deploy")
+        task = self.new_task()
+        path = launch.folder_for(self.store, task)
+        self.git(path, "commit", "--allow-empty", "-qm", "first version")
+        first = self.git(path, "rev-parse", "HEAD")
+
+        def gh(*args, **kwargs):
+            return (False, "", "offline") if args[:2] == ("pr", "create") else (True, "[]", "")
+
+        with mock.patch.object(github, "remote_github", return_value="example/fork"), mock.patch.object(github, "gh", side_effect=gh):
+            with self.assertRaisesRegex(Fail, "Couldn't open a pull request"):
+                github.pr_open(self.store, task, "example/fork")
+            self.assertEqual(task["push_route"]["head"], first)
+            self.git(path, "commit", "--amend", "--allow-empty", "-qm", "rebased version")
+            latest = self.git(path, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(Fail, "Couldn't open a pull request"):
+                github.pr_open(self.store, task, "example/fork")
+            self.assertEqual(self.git(self.fork, "rev-parse", "refs/heads/task/test"), latest)
+            self.config.unlink()
+            with self.assertRaisesRegex(Fail, "restore tasks.pushRemote"):
+                github.pr_push(self.store, task, "upstream/repo")
+        self.assertEqual(self.git(self.main, "ls-remote", "origin", "refs/heads/task/test"), "")
+
     def test_unverified_pr_does_not_fall_back_to_local_merge_or_legacy_cleanup(self):
         self.configure(pushRemote="fork", base="deploy")
         task = self.new_task()

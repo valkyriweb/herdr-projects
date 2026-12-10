@@ -7,7 +7,7 @@ import stat
 import subprocess
 
 from .base import Fail, GIT_QUIET, WORKTREES, hc_json, now
-from .github import TIDY_AGAIN_MS, _cwds, released, remote_github, task_remote
+from .github import TIDY_AGAIN_MS, _cwds, released, remote_github, require_task_route, task_remote
 from .settings import configured_push_remote
 from .pull_batch import lifecycle
 
@@ -171,13 +171,14 @@ def verify(s, t, pr):
     if head != pr.get("headRefOid"):
         raise Keep("the task branch no longer matches the finished pull request")
     remote = None
-    if configured_push_remote(s) is not None:
-        try:
+    try:
+        require_task_route(s, t)
+        if configured_push_remote(s) is not None:
             remote = task_remote(s)
             if remote_github(str(tree), remote).lower() != t["pr"]["repo"].lower():
                 raise Keep("the finished pull request is not in the configured task repository")
-        except Fail as e:
-            raise Keep(str(e)) from e
+    except Fail as e:
+        raise Keep(str(e)) from e
     if not published(tree, head, branch, t.get("base") or "main", t["pr"]["number"], remote):
         raise Keep("local commits are not verified on a live remote ref")
     return main, tree, branch, head

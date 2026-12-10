@@ -22,7 +22,7 @@ from .agents import (
 )
 from .sessions import refresh_sessions
 from .github import (already_merged, checks_missing, collision, collision_reason, collision_words, github_unreachable, pr_for_branch, checks_since, drop_branch, expected_checks, finish, gh, github, landed, merged_here, needs_approval, note_checks, own_work, pr_adopt, pr_open,
-                     base_refs, merge_checks, merge_method, mid_turn, pr_pending, pr_problem, pr_view, queue_refusal, task_remote, update_main, watch_main)
+                     base_refs, merge_checks, merge_method, mid_turn, pr_pending, pr_problem, pr_view, queue_refusal, require_task_route, task_remote, update_main, watch_main)
 from .github import CHECKS_RUNNING as PR_CHECKS_RUNNING
 from .launch import (
     base_ref, board_base, branch_problem, brief, caller_labels, DETACHED, caller_space, current_base, default_branch, default_space, folder_for, handoff, launch,
@@ -739,6 +739,7 @@ def cmd_ready(args):
                 t.pop(k, None)
         merged_pr = None
         if wt and os.path.isdir(wt):
+            require_task_route(s, t)
             if git(wt, "status", "--porcelain", "--untracked-files=no")[1]:
                 raise Fail(f"{wt} has uncommitted changes. Commit them, then run ready again.")
             on_branch(t, wt)
@@ -1984,6 +1985,7 @@ def own_open_pr(s, t):
     agent opened it, ready never knew) is recorded on the task, so it merges there, never here behind
     it. Refused (nothing merged) when GitHub can't be asked, or when that pull request isn't at the
     branch's newest commit here (merging it would leave work out). None when there is none."""
+    require_task_route(s, t)
     repo = github(s)
     if not repo:
         why = github_unreachable(s)
@@ -2059,6 +2061,8 @@ def ff_merge(s, t):
     """Lands a task's branch in its base branch here when that is a fast-forward (the base is
     checked out in the main folder and the branch already holds it: exactly the tested work, no
     new combination). Returns whether it did; git refuses to touch uncommitted files."""
+    if configured_push_remote(s) is not None or t.get("push_route"):
+        return False
     main, br, base = s.loc["folder"], t.get("branch"), t.get("base") or "main"
     ok, cur, _ = git(main, "symbolic-ref", "--short", "HEAD")
     if not (br and git(main, "merge-base", "--is-ancestor", base, br)[0]):

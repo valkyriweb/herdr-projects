@@ -144,18 +144,28 @@ def remote_head(main, remote):
     return ref[len(prefix):] if ok and ref.startswith(prefix) else None
 
 
+def require_task_route(s, task):
+    """Removing or changing settings must not silently reroute an in-flight fork task."""
+    pinned = (task.get("push_route") or {}).get("remote")
+    if pinned and configured_push_remote(s) != pinned:
+        raise Fail(f"This task was pushed to {pinned}; restore tasks.pushRemote before pushing or merging it again.")
+
+
 def pr_push(s, task, repo):
     """Push the task's branch, or the branch of a PR it explicitly took, under a branch-specific lease."""
     wt, br = task["worktree"], task["branch"]
+    require_task_route(s, task)
     main = s.loc["folder"]
     remote = task_remote(s)
     pr = task.get("pr") or {}
+    route = task.get("push_route") or {}
     to = pr.get("branch") or br
     protected = {task.get("base") or "main"}
     configured = configured_push_remote(s) is not None
     if configured:
         target = remote_github(wt, remote)
-        if not repo or repo.lower() != target.lower() or (pr.get("repo") or target).lower() != target.lower():
+        if (not repo or repo.lower() != target.lower() or (pr.get("repo") or target).lower() != target.lower()
+                or (route.get("repo") or target).lower() != target.lower()):
             raise Fail(f"The task's pull request isn't in {target}, the repository for tasks.pushRemote ({remote}).")
         protected.update((space_base(s, task.get("space")), remote_head(main, remote)))
     if to in protected or pr.get("from_base") or (to != br and not pr.get("taken")):
@@ -164,6 +174,9 @@ def pr_push(s, task, repo):
     has, tip, _ = git(wt, "rev-parse", "--verify", "--quiet", f"refs/heads/{br}")
     seen, there, _ = git(wt, "ls-remote", remote, ref)
     if has and tip and seen and there.split()[:1] == [tip]:
+        if configured and not route:
+            task["push_route"] = {"remote": remote, "repo": target}
+            s.dirty = True
         if to != br:
             pr["lease"] = tip
         return
@@ -191,12 +204,16 @@ def pr_push(s, task, repo):
     if configured and not pr.get("number"):
         # A board may have switched remotes since this local branch was made. Do not rewrite a
         # pre-existing branch at the new destination unless a PR in that repo was already attached.
-        lease = [f"--force-with-lease={ref}:"] if gone else []
+        pushed = route.get("head") if route.get("branch") == to else None
+        lease = [f"--force-with-lease={ref}:{'' if gone else pushed}"] if gone or pushed else []
     flags = ["--no-follow-tags"] if configured else []
     with released(s):
         ok, out, err = git(wt, "push", *flags, *lease, *(["-u"] if to == br else []), remote, f"refs/heads/{br}:{ref}")
     if not ok:
         raise Fail(f"Couldn't push {br}" + (f" to {to}" if to != br else "") + f": {push_error(out, err)}")
+    if configured and task.get("branch") == br:
+        task["push_route"] = {"remote": remote, "repo": target, "branch": to, "head": tip}
+        s.dirty = True
     current = task.get("pr") or {}
     if to != br and current.get("branch") == to and current.get("number") == pr.get("number"):
         current["lease"] = tip
@@ -734,7 +751,7 @@ def drop_branch(s, task):
     """Drop the merged remote branch outside managed worktrees, whose publication is checked at retirement.
     Don't pass --delete-branch to gh: it can delete the branch before a queued merge completes (#801)."""
     from .pr_retire import managed
-    if task.get("branch") and not managed(task) and configured_push_remote(s) is None:
+    if task.get("branch") and not managed(task) and configured_push_remote(s) is None and not task.get("push_route"):
         main = s.loc["folder"]
         # --no-verify: a pre-push hook (a typecheck) checks what is pushed; a deletion has nothing to
         # check, and the hook would hold the task list's lock for minutes (#1007).
@@ -943,6 +960,10 @@ def pr_wait(v, since, expect=None, mergeable_head=None):
 def update_main(s, task):
     """After a merge on GitHub: the base branch here catches up when it's checked out and clean."""
     main, base = s.loc["folder"], task.get("base") or "main"
+    try:
+        require_task_route(s, task)
+    except Fail:
+        return
     if configured_push_remote(s) is not None:
         target = github(s)
         if not target or target.lower() != ((task.get("pr") or {}).get("repo") or "").lower():
@@ -1137,7 +1158,7 @@ def finish(s, task, even_if_busy=False, quiet=False):
     if not quiet:
         after_accept(s, task)
     from .pr_retire import managed
-    if (not task.get("worktree") or managed(task) or configured_push_remote(s) is not None or mid_turn(s, task)
+    if (not task.get("worktree") or managed(task) or task.get("push_route") or configured_push_remote(s) is not None or mid_turn(s, task)
             or (not even_if_busy and any(agent_running(k) for k in live_agents(s.key(task))))):
         return
     remove_worktree(s, task)
@@ -1314,7 +1335,7 @@ def tidy_done(s, t, report=None):
     """Removes a Done task's leftover worktree and branch (remove_worktree()) when no terminal is
     live in it (neither the task's own nor any other with its folder there) and its branch has
     nothing new since its work merged. True when removed."""
-    if not tidy_due(t) or configured_push_remote(s) is not None:
+    if not tidy_due(t) or t.get("push_route") or configured_push_remote(s) is not None:
         return False
     wt, br, main = t["worktree"], t.get("branch"), s.loc["folder"]
     terms = hc_json("ls")
