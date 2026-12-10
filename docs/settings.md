@@ -95,7 +95,7 @@ keeping the repo's other settings. For example:
 
 ```json
 "repos": {
-  "/home/luke/src/herdr-projects": {
+  "/home/me/src/project": {
     "tasks": { "pushRemote": "fork", "base": "shep/3.2.32-kinds-port" }
   }
 }
@@ -107,8 +107,9 @@ start at the fresh remote tip of the configured base, even if the local checkout
 If you omit `base`, Shepherdr uses the selected remote's locally recorded HEAD (`git remote set-head fork --auto` after
 fetching). A failed fetch of the deployment base stops the task from starting rather than silently using upstream or stale
 commits. Existing worktrees are not rebased by this setting; finish existing upstream PRs on their original route before
-switching. Without `pushRemote`, Shepherdr behaves as before: `origin` (or the first remote if there is no `origin`) and
-the existing base selection.
+switching. Done worktrees without a recorded PR are kept for manual cleanup when `pushRemote` is set.
+Without `pushRemote`, Shepherdr behaves as before: `origin` (or the first remote if there is no `origin`) and the
+existing base selection.
 
 ## macOS service accounts
 

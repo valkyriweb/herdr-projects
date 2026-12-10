@@ -142,6 +142,20 @@ class BoardPushRemote(unittest.TestCase):
             cleanup.assert_not_called()
         self.assertTrue(Path(task["worktree"]).is_dir())
 
+    def test_new_task_can_stack_on_an_unpublished_parent_task(self):
+        self.configure(pushRemote="fork", base="deploy")
+        parent = self.new_task()
+        parent["branch"] = "task/parent"
+        path = launch.folder_for(self.store, parent)
+        self.git(path, "commit", "--allow-empty", "-qm", "local parent task work")
+        parent_tip = self.git(path, "rev-parse", "HEAD")
+        self.store.data["tasks"].append(parent)
+        child = {"id": 2, "title": "Child", "branch": "task/child", "mode": "worktree"}
+        commands.set_base(self.store, child, "task/parent", new=True)
+        launch.folder_for(self.store, child)
+        self.assertEqual(child["start"], parent_tip)
+        self.assertEqual(github.base_tip_ref(self.store, child), "refs/heads/task/parent")
+
     def test_restack_unavailable_fork_base_does_not_retarget(self):
         self.configure(pushRemote="fork", base="deploy")
         task = self.new_task()

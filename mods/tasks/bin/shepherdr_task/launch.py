@@ -18,7 +18,7 @@ from .base import ASK_HOME, ENTRY, Fail, git, hc_json, HOME, now, run, SHARE, WO
 from .settings import agent_key, ASSISTANT_TEMPLATES, cli_env, CLAUDE_PROFILE, REVIEW_TOOLS, codex_too_old, codex_update_words, bare, BRANCH_PATTERN, branch_pattern_problem, keep_review, notes, notes_part, review_limits, settings_block, settings_for, TEMPLATES
 from .templates import instructions
 from .agents import detail, LINE_MAX, live_agents, ROW_MAX, SUMMARY_MAX
-from .github import finish, remote_github, remote_head, remote_of, task_remote
+from .github import finish, local_task_base, remote_github, remote_head, remote_of, task_remote
 from .settings import configured_push_remote, space_base
 from .guard import guard_argv
 from .browsers import browser_env, browser_line, browser_path, desktop_path
@@ -789,11 +789,6 @@ def board_base(s, space=None):
                f"git remote set-head {remote} --auto after fetching it.")
 
 
-def local_task_base(s, task, base):
-    return any(t is not task and t.get("branch") == base and t.get("mode") == "worktree"
-               for t in s.data.get("tasks", []))
-
-
 def fresh_start(main, base, remote=None, require_remote=False):
     """Where a new worktree on `base` starts (#574): the base fetched from the remote first, so a
     task branches from the latest even when others merge on GitHub. The remote's when it holds
@@ -949,7 +944,7 @@ def folder_for(s, task):
         if configured and remote_github(main, remote).lower() != task["pr"]["repo"].lower():
             raise Fail(f"Pull request #{task['pr']['number']} is not in the repository for tasks.pushRemote ({remote}).")
         remote = remote or remote_of(main)
-        base_start = fresh_start(main, base, remote, require_remote=deployment)
+        base_start = fresh_start(main, base, remote, require_remote=deployment) if configured else fresh_start(main, base)
         ok, _, err = git(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{taken}:refs/remotes/{remote}/{taken}")
         if not ok:
             raise Fail(f"Couldn't fetch {taken}, pull request #{task['pr']['number']}'s branch: {err}")
@@ -959,7 +954,12 @@ def folder_for(s, task):
     else:
         # From the base's latest (fetched first); a detached folder (base is a commit) from HEAD.
         branchy = git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{base}")[0]
-        ref = fresh_start(main, base, remote, require_remote=deployment) if deployment or branchy else (own or "HEAD")
+        if deployment:
+            ref = fresh_start(main, base, remote, require_remote=True)
+        elif branchy:
+            ref = fresh_start(main, base, remote) if configured else fresh_start(main, base)
+        else:
+            ref = own or "HEAD"
         add = ["worktree", "add", "--no-track", "-b", branch, path, ref]
     ok, _, err = git(main, *add)
     if not ok:

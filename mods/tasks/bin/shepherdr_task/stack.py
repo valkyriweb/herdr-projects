@@ -10,8 +10,8 @@ import shlex
 
 from .base import Fail, git, now
 from .settings import configured_push_remote
-from .github import base_tip_ref, gh, github, pr_push, released, task_remote
-from .launch import current_base, fresh_start, git_quick, local_task_base
+from .github import base_tip_ref, gh, github, local_task_base, pr_push, released, task_remote
+from .launch import current_base, fresh_start, git_quick
 
 GH_EVERY = 5 * 60000  # how often a stacked task's base branch is looked up on GitHub (the tick)
 

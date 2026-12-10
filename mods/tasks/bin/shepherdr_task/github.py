@@ -1013,11 +1013,19 @@ def own_work(s, task):
 TASK_REF = re.compile(r"^([A-Z][A-Z0-9]*-\d+)\b")
 
 
+def local_task_base(s, task, base):
+    return task.get("base_by") != "space" and any(
+        t is not task and t.get("branch") == base and t.get("mode") == "worktree"
+        for t in s.data.get("tasks", []))
+
+
 def base_refs(s, task):
     base = task.get("base") or "main"
     there = f"refs/remotes/{task_remote(s)}/{base}"
     # The deployment repo, not a same-named checkout of upstream, determines what landed.
-    return (there,) if configured_push_remote(s) is not None else (base, there)
+    if configured_push_remote(s) is not None and not local_task_base(s, task, base):
+        return (there,)
+    return base, there
 
 
 def base_tip_ref(s, task, fetch=False):
@@ -1029,7 +1037,7 @@ def base_tip_ref(s, task, fetch=False):
         with released(s):
             git(main, "fetch", "-q", remote, base)
     there, here = f"refs/remotes/{remote}/{base}", f"refs/heads/{base}"
-    refs = (there,) if configured_push_remote(s) is not None else (there, here)
+    refs = (there,) if configured_push_remote(s) is not None and not local_task_base(s, task, base) else (there, here)
     has = [r for r in refs if git(main, "rev-parse", "--verify", "--quiet", r)[0]]
     if there in has and here in has and git(main, "merge-base", "--is-ancestor", there, here)[0]:
         return here
