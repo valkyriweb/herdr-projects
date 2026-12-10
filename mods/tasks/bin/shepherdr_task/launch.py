@@ -18,7 +18,8 @@ from .base import ASK_HOME, ENTRY, Fail, git, hc_json, HOME, now, run, SHARE, WO
 from .settings import agent_key, ASSISTANT_TEMPLATES, cli_env, CLAUDE_PROFILE, REVIEW_TOOLS, codex_too_old, codex_update_words, bare, BRANCH_PATTERN, branch_pattern_problem, keep_review, notes, notes_part, review_limits, settings_block, settings_for, TEMPLATES
 from .templates import instructions
 from .agents import detail, LINE_MAX, live_agents, ROW_MAX, SUMMARY_MAX
-from .github import finish, remote_of
+from .github import finish, remote_github, remote_head, remote_of, task_remote
+from .settings import configured_push_remote, space_base
 from .guard import guard_argv
 from .browsers import browser_env, browser_line, browser_path, desktop_path
 
@@ -653,7 +654,7 @@ def closing_line(s, task, parent=None, argv=None):
         # SHEP-320: tasks run in parallel, also on the same files: catching up with its base is part of finishing
         base = task.get("base") or "main"
         text += (f" Other tasks run in parallel and may merge into {base} meanwhile: before ready, fetch and rebase your "
-                 f"branch onto {base}'s newest (`git fetch`, then `git rebase {remote_of(s.loc['folder'])}/{base}`, or "
+                 f"branch onto {base}'s newest (`git fetch {task_remote(s)}`, then `git rebase {task_remote(s)}/{base}`, or "
                  f"`git rebase {base}` without a remote) and resolve what collides; ready refuses a branch that conflicts "
                  f"with it. Your own branch may be force-pushed with lease, never {base}.")
     on, rounds = review_limits(s, task)
@@ -744,7 +745,7 @@ def current_base(main):
     return base if ok else git(main, "rev-parse", "HEAD")[1]
 
 
-def base_ref(main, base):
+def base_ref(main, base, remote=None):
     """A task's own base branch (--base), ready to branch from: the local branch, else the remote's
     (fetched; a local branch is made to track it). Fails when neither has it."""
     if not re.fullmatch(r"[\w./@+-]+", base) or base.startswith("-"):
@@ -752,7 +753,7 @@ def base_ref(main, base):
     if git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{base}")[0]:
         return base
     names = git(main, "remote")[1].split()
-    remote = remote_of(main)
+    remote = remote or remote_of(main)
     if remote in names:
         git(main, "fetch", remote, base)
         if git(main, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{base}")[0]:
@@ -776,17 +777,37 @@ def git_quick(cwd, *args, timeout=15):
     return r.returncode == 0, r.stdout.strip(), r.stderr.strip()
 
 
-def fresh_start(main, base):
+def board_base(s, space=None):
+    """Use the repo's explicit deployment branch or the selected remote's HEAD, never upstream's."""
+    own = space_base(s, space)
+    if own or configured_push_remote(s) is None:
+        return own
+    remote = task_remote(s)
+    if base := remote_head(s.loc["folder"], remote):
+        return base
+    raise Fail(f"No default branch is known for {remote}. Set tasks.base to its deployment branch, or run "
+               f"git remote set-head {remote} --auto after fetching it.")
+
+
+def fresh_start(main, base, remote=None, require_remote=False):
     """Where a new worktree on `base` starts (#574): the base fetched from the remote first, so a
     task branches from the latest even when others merge on GitHub. The remote's when it holds
     everything the local branch has (the local one is only behind); else the local branch (it has
     work of its own, or the fetch failed: offline, no remote, no such branch there). The folder's
     own checkout is never moved."""
-    remote = remote_of(main)
+    remote = remote or remote_of(main)
+    theirs = f"refs/remotes/{remote}/{base}"
+    if require_remote:
+        if branch_problem(main, base):
+            raise Fail(f"{base!r} isn't a valid task base branch.")
+        if remote not in git(main, "remote")[1].split():
+            raise Fail(f"tasks.pushRemote ({remote}) is not a Git remote in this repository.")
+        if not git_quick(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{base}:{theirs}")[0]:
+            raise Fail(f"Couldn't fetch {base} from {remote}; no worktree was created.")
+        return theirs
     if remote not in git(main, "remote")[1].split() or not git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{base}")[0]:
         return base
-    git_quick(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}")
-    theirs = f"refs/remotes/{remote}/{base}"
+    git_quick(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{base}:{theirs}")
     if git(main, "show-ref", "--verify", "--quiet", theirs)[0] and git(main, "merge-base", "--is-ancestor", f"refs/heads/{base}", theirs)[0]:
         return f"{remote}/{base}"
     return base
@@ -808,7 +829,7 @@ def branch_taken(s, t, name):
     main = s.loc["folder"]
     if git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0]:
         return "a branch by that name is already here"
-    remote = remote_of(main)
+    remote = task_remote(s)
     if remote in git(main, "remote")[1].split():
         ok, out, _ = git_quick(main, "ls-remote", "--heads", remote, f"refs/heads/{name}", timeout=10)
         if (ok and out) or (not ok and git(main, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{name}")[0]):
@@ -862,6 +883,8 @@ def branch_for(s, task):
         pattern = BRANCH_PATTERN
         name = BRANCH_PATTERN.replace("{slug}", words)
     if "{n}" in pattern or "{key}" in pattern:
+        if configured_push_remote(s) is not None and (taken := branch_taken(s, task, name)):
+            raise Fail(f"Branch {name}: {taken}. Pick another name.")
         return name
     base, n = name, 1
     while branch_taken(s, task, name) and n < 100:
@@ -890,9 +913,18 @@ def folder_for(s, task):
            for o in s.data.get("tasks") or []):
         path = f"{path}-{task['id']}"
     fence_node(root)
-    # Its own base (--base) branches from that branch; else from what the folder has checked out.
+    configured = configured_push_remote(s) is not None
+    remote = task_remote(s) if configured else None
     own = task.get("base") if task.get("base_set") else None
-    base = base_ref(main, own) if own else current_base(main)
+    if configured:
+        base = own or board_base(s, task.get("space"))
+        # An explicit stack can start on another local task's not-yet-published branch.
+        local_stack = task.get("base_by") != "space" and own and any(
+            t is not task and t.get("branch") == own and t.get("mode") == "worktree" for t in s.data.get("tasks", []))
+        deployment = not local_stack
+    else:
+        base = base_ref(main, own) if own else current_base(main)
+        deployment = False
     have = registered_worktree(main, path)
     if have:
         # #1023: its worktree is still there, registered with this repo, though the task no longer
@@ -903,7 +935,7 @@ def folder_for(s, task):
         start = task.get("start") or git(main, "merge-base", base, have.get("head") or br)[1] or have.get("head")
         task.update(worktree=path, branch=br, base=base, start=start)
         return path
-    if not own and not task.get("base") and not (task.get("pr") or {}).get("taken") \
+    if not deployment and not own and not task.get("base") and not (task.get("pr") or {}).get("taken") \
             and not git(main, "symbolic-ref", "--quiet", "HEAD")[0]:
         raise Fail(DETACHED.format(folder=main))  # #1533: no branch to merge into
     exists = git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")[0]
@@ -913,7 +945,10 @@ def folder_for(s, task):
         add = ["worktree", "add", path, branch]
     elif taken:
         # --pr (#1155): a pull request already open: its worktree starts from that pull request's branch.
-        remote = remote_of(main)
+        if configured and remote_github(main, remote).lower() != task["pr"]["repo"].lower():
+            raise Fail(f"Pull request #{task['pr']['number']} is not in the repository for tasks.pushRemote ({remote}).")
+        remote = remote or remote_of(main)
+        base_start = fresh_start(main, base, remote, require_remote=deployment)
         ok, _, err = git(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{taken}:refs/remotes/{remote}/{taken}")
         if not ok:
             raise Fail(f"Couldn't fetch {taken}, pull request #{task['pr']['number']}'s branch: {err}")
@@ -923,7 +958,8 @@ def folder_for(s, task):
     else:
         # From the base's latest (fetched first); a detached folder (base is a commit) from HEAD.
         branchy = git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{base}")[0]
-        add = ["worktree", "add", "--no-track", "-b", branch, path, fresh_start(main, base) if branchy else (own or "HEAD")]
+        ref = fresh_start(main, base, remote, require_remote=deployment) if deployment or branchy else (own or "HEAD")
+        add = ["worktree", "add", "--no-track", "-b", branch, path, ref]
     ok, _, err = git(main, *add)
     if not ok:
         raise Fail(err or "git worktree add failed")
@@ -931,8 +967,8 @@ def folder_for(s, task):
     start = git(path, "rev-parse", "HEAD")[1] if not exists else task.get("start")
     if taken and not exists:
         # Its pull request's commits are its own work (ready, Accept): it starts where they leave its base.
-        start = git(main, "merge-base", fresh_start(main, base), start)[1] or start
-    task.update(worktree=path, branch=branch, base=task.get("base") or base, start=start)
+        start = git(main, "merge-base", base_start, start)[1] or start
+    task.update(worktree=path, branch=branch, base=base if deployment else task.get("base") or base, start=start)
     return path
 
 
@@ -996,10 +1032,8 @@ def checked_out(main, branch):
 
 def default_branch(main):
     """The repo's main line: its remote's HEAD (origin/HEAD), else a local main or master; None when unknown."""
-    remote = remote_of(main)
-    ok, ref, _ = git(main, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD")
-    if ok and ref.startswith(remote + "/"):
-        return ref[len(remote) + 1:]
+    if ref := remote_head(main, remote_of(main)):
+        return ref
     for b in ("main", "master"):
         if git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{b}")[0]:
             return b
@@ -1027,10 +1061,10 @@ def adopt_branch(s, t, name):
             raise Fail(f"Branch {name}: the task {s.name(o)} already uses it.")
     if not git(main, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0]:
         try:
-            base_ref(main, name)  # only on the remote: fetched, with a local branch made to track it
+            base_ref(main, name, task_remote(s))  # only on the remote: fetched, with a local branch made to track it
         except Fail:
             raise Fail(f"{s.name(t)} has started, so --branch takes the existing branch its work is on, and there is no "
-                       f"branch {name} here or on {remote_of(main)}. Check its name with git branch -a.")
+                       f"branch {name} here or on {task_remote(s)}. Check its name with git branch -a.")
     tree = checked_out(main, name)
     if tree and os.path.realpath(tree["path"]) == os.path.realpath(main):
         raise Fail(f"{name} is checked out in {main} itself, the folder the task list belongs to: a task can't own that "

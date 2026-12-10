@@ -9,6 +9,7 @@ import shutil
 from .base import Fail, GH, git, hc_json, now, run, STORE
 from .agents import agent_running, detail, live_agents, live_helpers, mid_turn_agents
 from .after_accept import start as after_accept
+from .settings import configured_push_remote, space_base
 
 
 # ---- GitHub ---------------------------------------------------------------------------------
@@ -49,7 +50,19 @@ def github(s):
     (a network blip, its sign-in lapsed) is never remembered as "not on GitHub" (#988: that hour of
     None merged a task locally while its pull request stayed open): None, with why in
     github_unreachable(s)."""
-    if s.loc["kind"] != "repo" or not shutil.which(GH):
+    if s.loc["kind"] != "repo":
+        return None
+    s.github_error = None
+    if configured_push_remote(s) is not None:
+        try:
+            repo = remote_github(s.loc["folder"], task_remote(s))
+            if not shutil.which(GH):
+                raise Fail("gh isn't installed here (GitHub CLI)")
+        except Fail as e:
+            s.github_error = str(e)
+            return None
+        return repo
+    if not shutil.which(GH):
         return None
     g = s.data.get("github") or {}
     if g and now() - g.get("at", 0) < 3600000:
@@ -80,8 +93,8 @@ def on_github(folder):
 
 
 def github_unreachable(s):
-    """Why GitHub couldn't be asked about a repo whose remote is there (github() said None), else None."""
-    return getattr(s, "github_error", None) if s.loc["kind"] == "repo" and shutil.which(GH) else None
+    """Why GitHub couldn't be asked, or why the configured route isn't usable (github() said None)."""
+    return getattr(s, "github_error", None) if s.loc["kind"] == "repo" else None
 
 
 def released(s):
@@ -95,14 +108,56 @@ def remote_of(main):
     return "origin" if "origin" in names else (names[0] if names else "origin")
 
 
+def task_remote(s):
+    """The board's chosen remote, or Git's existing origin/first-remote convention."""
+    remote = configured_push_remote(s)
+    if remote is None:
+        return remote_of(s.loc["folder"])
+    if not isinstance(remote, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", remote):
+        raise Fail("tasks.pushRemote must name a Git remote for this repository.")
+    if remote not in git(s.loc["folder"], "remote")[1].split():
+        raise Fail(f"tasks.pushRemote ({remote}) is not a Git remote in this repository.")
+    return remote
+
+
+def remote_github(folder, remote):
+    """The same GitHub repository must serve fetches, pushes and PRs (allow HTTPS and SSH)."""
+    def identity(url):
+        m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                         r"([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?/?", url, re.I)
+        return m[1] if m else None
+
+    def resolve(*args):
+        ok, urls, _ = git(folder, "remote", "get-url", "--all", *args, "--", remote)
+        entries = urls.splitlines()
+        return identity(entries[0]) if ok and len(entries) == 1 else None
+
+    fetch, push = resolve(), resolve("--push")
+    if not fetch or not push or fetch.lower() != push.lower():
+        raise Fail(f"tasks.pushRemote ({remote}) needs one fetch URL and one push URL for the same github.com repository.")
+    return fetch
+
+
+def remote_head(main, remote):
+    ok, ref, _ = git(main, "symbolic-ref", "--quiet", f"refs/remotes/{remote}/HEAD")
+    prefix = f"refs/remotes/{remote}/"
+    return ref[len(prefix):] if ok and ref.startswith(prefix) else None
+
+
 def pr_push(s, task, repo):
     """Push the task's branch, or the branch of a PR it explicitly took, under a branch-specific lease."""
     wt, br = task["worktree"], task["branch"]
-    remote = remote_of(s.loc["folder"])
+    main = s.loc["folder"]
+    remote = task_remote(s)
     pr = task.get("pr") or {}
     to = pr.get("branch") or br
-    base = task.get("base") or "main"
-    if to == base or pr.get("from_base") or (to != br and not pr.get("taken")):
+    protected = {task.get("base") or "main"}
+    if configured_push_remote(s) is not None:
+        target = remote_github(wt, remote)
+        if not repo or repo.lower() != target.lower() or (pr.get("repo") or target).lower() != target.lower():
+            raise Fail(f"The task's pull request isn't in {target}, the repository for tasks.pushRemote ({remote}).")
+        protected.update((space_base(s, task.get("space")), remote_head(main, remote)))
+    if to in protected or pr.get("from_base") or (to != br and not pr.get("taken")):
         raise Fail(f"Can't push this task to {to}. Use the task's own branch or explicitly take its pull request.")
     ref = f"refs/heads/{to}"
     has, tip, _ = git(wt, "rev-parse", "--verify", "--quiet", f"refs/heads/{br}")
@@ -351,9 +406,8 @@ def landed(s, task):
     work of its own (own_work()): one that just caught up with its base is never merged."""
     if not own_work(s, task):
         return False
-    main, base = s.loc["folder"], task.get("base") or "main"
-    tip = last_tip(s, task)
-    for ref in (base, f"refs/remotes/{remote_of(main)}/{base}"):
+    main, tip = s.loc["folder"], last_tip(s, task)
+    for ref in base_refs(s, task):
         ok, tree, _ = git(main, "merge-tree", "--write-tree", ref, tip)
         has, have, _ = git(main, "rev-parse", "--verify", "--quiet", f"{ref}^{{tree}}")
         if ok and has and tree and tree.split()[0] == have:
@@ -377,7 +431,7 @@ def already_merged(s, task):
     repo = github(s)
     if repo:
         main = s.loc["folder"]
-        git(main, "fetch", "--quiet", remote_of(main), task.get("base") or "main")
+        git(main, "fetch", "--quiet", task_remote(s), task.get("base") or "main")
         tip = last_tip(s, task)
         if task.get("pr"):
             v = pr_view(task)
@@ -674,7 +728,7 @@ def drop_branch(s, task):
     """Drop the merged remote branch outside managed worktrees, whose publication is checked at retirement.
     Don't pass --delete-branch to gh: it can delete the branch before a queued merge completes (#801)."""
     from .pr_retire import managed
-    if task.get("branch") and not managed(task):
+    if task.get("branch") and not managed(task) and configured_push_remote(s) is None:
         main = s.loc["folder"]
         # --no-verify: a pre-push hook (a typecheck) checks what is pushed; a deletion has nothing to
         # check, and the hook would hold the task list's lock for minutes (#1007).
@@ -883,8 +937,13 @@ def pr_wait(v, since, expect=None, mergeable_head=None):
 def update_main(s, task):
     """After a merge on GitHub: the base branch here catches up when it's checked out and clean."""
     main, base = s.loc["folder"], task.get("base") or "main"
-    remote = remote_of(main)
-    git(main, "fetch", remote, base)
+    if configured_push_remote(s) is not None:
+        target = github(s)
+        if not target or target.lower() != ((task.get("pr") or {}).get("repo") or "").lower():
+            return
+    remote = task_remote(s)
+    if not git(main, "fetch", remote, base)[0]:
+        return
     ok, cur, _ = git(main, "symbolic-ref", "--short", "HEAD")
     if ok and cur == base and not git(main, "status", "--porcelain", "--untracked-files=no")[1]:
         git(main, "merge", "--ff-only", f"{remote}/{base}")
@@ -917,7 +976,10 @@ def merged_here(s, task):
     up with its base (SHEP-23: `git merge --ff-only main` mid-work, its tip the base's) has no work
     of its own, so it never counts as merged."""
     own = own_work(s, task)
-    return bool(own) and git(s.loc["folder"], "merge-base", "--is-ancestor", own, task["base"])[0]
+    if not own:
+        return False
+    refs = base_refs(s, task) if configured_push_remote(s) is not None else (task["base"],)
+    return any(git(s.loc["folder"], "merge-base", "--is-ancestor", own, ref)[0] for ref in refs)
 
 
 def own_work(s, task):
@@ -930,7 +992,7 @@ def own_work(s, task):
     ok, tip, _ = git(main, "rev-parse", "--verify", "--quiet", f"refs/heads/{br}")
     tip = tip if ok and tip else task.get("head")
     if tip and tip != start and tip != task.get("own") and not any(
-            git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in (base, f"refs/remotes/{remote_of(main)}/{base}")):
+            git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in base_refs(s, task)):
         task["own"] = tip
         s.dirty = True
     return task.get("own")
@@ -944,16 +1006,24 @@ def own_work(s, task):
 TASK_REF = re.compile(r"^([A-Z][A-Z0-9]*-\d+)\b")
 
 
+def base_refs(s, task):
+    base = task.get("base") or "main"
+    there = f"refs/remotes/{task_remote(s)}/{base}"
+    # The deployment repo, not a same-named checkout of upstream, determines what landed.
+    return (there,) if configured_push_remote(s) is not None else (base, there)
+
+
 def base_tip_ref(s, task, fetch=False):
     """The ref its base branch is newest at: the remote's (fetched first when fetch), else the local one;
     the local one when it is ahead (a repo merging here). None when neither is there."""
     main, base = s.loc["folder"], task.get("base") or "main"
-    remote = remote_of(main)
+    remote = task_remote(s)
     if fetch and git(main, "remote")[1].split():
         with released(s):
             git(main, "fetch", "-q", remote, base)
     there, here = f"refs/remotes/{remote}/{base}", f"refs/heads/{base}"
-    has = [r for r in (there, here) if git(main, "rev-parse", "--verify", "--quiet", r)[0]]
+    refs = (there,) if configured_push_remote(s) is not None else (there, here)
+    has = [r for r in refs if git(main, "rev-parse", "--verify", "--quiet", r)[0]]
     if there in has and here in has and git(main, "merge-base", "--is-ancestor", there, here)[0]:
         return here
     return has[0] if has else None
@@ -1237,9 +1307,8 @@ def tidy_done(s, t, report=None):
     busy = terms is None or live_agents(s.key(t)) or live_helpers(s.key(t)) or any(
         k.get("state") == "live" and inside(k.get("cwd")) for k in terms.get("terminals") or [])
     ok, tip, _ = git(main, "rev-parse", "--verify", "--quiet", f"refs/heads/{br}") if br else (False, "", "")
-    base = t.get("base") or "main"
     newer = ok and tip and tip != t.get("own") and not any(
-        git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in (base, f"refs/remotes/{remote_of(main)}/{base}"))
+        git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in base_refs(s, t))
     if busy or newer or not remove_worktree(s, t):
         t["worktree_kept"] = now()
         s.dirty = True

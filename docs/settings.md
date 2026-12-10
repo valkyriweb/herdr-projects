@@ -88,6 +88,28 @@ served from another machine, its service keeps the file in step with that machin
 
 Secrets live in one vault, `~/.local/share/shepherdr/secrets/vault.json`, on the machine that keeps them.
 
+## Choose a repo's push remote and deployment branch
+
+For a GitHub fork board, put `pushRemote` and `base` under `repos[<checkout path>].tasks` in `settings.json`,
+keeping the repo's other settings. For example:
+
+```json
+"repos": {
+  "/home/luke/src/herdr-projects": {
+    "tasks": { "pushRemote": "fork", "base": "shep/3.2.32-kinds-port" }
+  }
+}
+```
+
+Use a configured Git remote name. Its fetch and push URLs must point to the same GitHub repository (HTTPS and SSH can
+be mixed). Shepherdr pushes task branches there and opens PRs **in that repository**, not against upstream. New worktrees
+start at the fresh remote tip of the configured base, even if the local checkout is on a different branch or has diverged.
+If you omit `base`, Shepherdr uses the selected remote's locally recorded HEAD (`git remote set-head fork --auto` after
+fetching). A failed fetch of the deployment base stops the task from starting rather than silently using upstream or stale
+commits. Existing worktrees are not rebased by this setting; finish existing upstream PRs on their original route before
+switching. Without `pushRemote`, Shepherdr behaves as before: `origin` (or the first remote if there is no `origin`) and
+the existing base selection.
+
 ## macOS service accounts
 
 On macOS 27, a background service account can keep the web app from letting you in. If the refusal says another

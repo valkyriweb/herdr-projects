@@ -13,7 +13,7 @@ import time
 from . import sandbox, stack
 from .base import Fail, git, guard, now, own_core_check, run, STORE, stop_note, VERSION
 from .settings import (
-    agent_argv, agent_key, bare, check_automatic_agent, merge_policy, review_limits, set_opts, set_task, settings_block, settings_for, space_base,
+    agent_argv, agent_key, bare, check_automatic_agent, merge_policy, review_limits, set_opts, set_task, settings_block, settings_for, configured_push_remote,
     require_task_cli, reviewer_pick, task_settings, worker_argv, worktrees_on, setting_sources, SET_BY,
 )
 from .agents import (
@@ -22,10 +22,10 @@ from .agents import (
 )
 from .sessions import refresh_sessions
 from .github import (already_merged, checks_missing, collision, collision_reason, collision_words, github_unreachable, pr_for_branch, checks_since, drop_branch, expected_checks, finish, gh, github, landed, merged_here, needs_approval, note_checks, own_work, pr_adopt, pr_open,
-                     merge_checks, merge_method, mid_turn, pr_pending, pr_problem, pr_view, queue_refusal, remote_of, update_main, watch_main)
+                     base_refs, merge_checks, merge_method, mid_turn, pr_pending, pr_problem, pr_view, queue_refusal, task_remote, update_main, watch_main)
 from .github import CHECKS_RUNNING as PR_CHECKS_RUNNING
 from .launch import (
-    base_ref, brief, caller_labels, DETACHED, caller_space, current_base, default_branch, default_space, folder_for, handoff, launch,
+    base_ref, board_base, branch_problem, brief, caller_labels, DETACHED, caller_space, current_base, default_branch, default_space, folder_for, handoff, launch,
     name_tabs, worktree_list,
     own_path, parent_for, resume_argv, set_branch, setup_for, space_for_folder, tab_title, task_tabs,
 )
@@ -217,11 +217,15 @@ def set_base(s, t, base, space=None, new=False, args=None):
     unset, the folder's current branch, kept unmarked. "" goes back to the folder's. A started task moves onto it
     (restack(): what it did is returned)."""
     if base is None:
-        own = space_base(s, space) if new and t.get("mode") == "worktree" else ""
+        own = board_base(s, space) if new and t.get("mode") == "worktree" else ""
         main = s.loc["folder"]
-        if own and own != current_base(main):
+        configured = configured_push_remote(s) is not None
+        if own and (configured or own != current_base(main)):
             try:
-                base_ref(main, own)
+                if not configured:
+                    base_ref(main, own)
+                elif problem := branch_problem(main, own):
+                    raise Fail(problem)
             except Fail as e:
                 raise Fail(f"This repo's base branch is {own} (Shepherdr settings > Tasks > Base branch), but: {e} "
                            "Change the setting, or pass --base.")
@@ -235,10 +239,10 @@ def set_base(s, t, base, space=None, new=False, args=None):
         if t["state"] == "done":
             raise Fail(f"{s.name(t)} is done; its base can't change now.")
         main = s.loc["folder"]
-        base = base or current_base(main)
+        base = base or board_base(s, t.get("space")) or current_base(main)
         if base == t.get("base"):
             return None
-        base_ref(main, base)
+        base_ref(main, base, task_remote(s))
         return restack(s, t, base, args=args)
     t.pop("base_by", None)
     if not base:
@@ -248,8 +252,8 @@ def set_base(s, t, base, space=None, new=False, args=None):
     if t.get("mode") != "worktree":
         raise Fail("--base is for tasks in a worktree; this one works in the folder itself.")
     main = s.loc["folder"]
-    base_ref(main, base)
-    if base == current_base(main):
+    base_ref(main, base, task_remote(s))
+    if base == current_base(main) and configured_push_remote(s) is None:
         t.pop("base", None)
         t.pop("base_set", None)
     else:
@@ -357,12 +361,12 @@ def take_pr(s, t, number, *, ready=False):
         if merged:
             tip = branch_tip(s, t)
             if tip and not git(main, "merge-base", "--is-ancestor", tip, v.get("headRefOid") or "-")[0]:
-                remote = remote_of(main)
+                remote = task_remote(s)
                 git(main, "fetch", "--quiet", remote, into)
                 if not in_base(s, t) and not landed(s, t):
                     raise Fail(f"Pull request #{n} is merged, but this branch still has work outside {into}.")
         elif head != t.get("branch"):
-            remote = remote_of(main)
+            remote = task_remote(s)
             git(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{head}:refs/remotes/{remote}/{head}")
             if not git(main, "merge-base", "--is-ancestor", v.get("headRefOid") or "-", t["branch"])[0]:
                 raise Fail(f"{t['branch']} doesn't hold pull request #{n}'s latest commit, so its commits can't go on {head}. "
@@ -984,8 +988,7 @@ def same_own_changes(s, t, wt, reviewed, head):
     """#1178: head adds and takes away exactly the lines a reviewed commit did, each against the base (here or on its
     remote): the review covers it, also after a merge whose conflicts were resolved keeping both sides. A resolution
     that changed the task's own lines or dropped the base's, or anything of its own since, differs."""
-    main, base = s.loc["folder"], t.get("base") or "main"
-    for b in (f"refs/remotes/{remote_of(main)}/{base}", base):
+    for b in reversed(base_refs(s, t)):
         if not git(wt, "rev-parse", "--verify", "--quiet", f"{b}^{{commit}}")[0]:
             continue
         mine = own_diff(wt, b, head)
@@ -1002,8 +1005,7 @@ def base_merges_only(s, t, wt, reviewed, head):
     from its base branch (here or on its remote): each merge's other parent is in the base, and its
     tree is exactly what git's own merge of its two parents gives. Nothing of its own to review; a
     merge with conflicts, or with anything changed beyond the plain merge, still needs a round."""
-    main, base = s.loc["folder"], t.get("base") or "main"
-    bases = [base, f"refs/remotes/{remote_of(main)}/{base}"]
+    bases = base_refs(s, t)
     c = head
     for _ in range(100):
         if c in reviewed:
@@ -2044,9 +2046,9 @@ def in_base(s, t):
     """Its branch holds nothing its base branch doesn't, here or on its remote: no commits of its
     own, or it only caught up with its base (`git merge --ff-only main` or `git rebase origin/main`
     while the local main is behind: SHEP-23, #737). Nothing to merge, and never merged."""
-    tip, main, base = branch_tip(s, t), s.loc["folder"], t.get("base") or "main"
+    tip, main = branch_tip(s, t), s.loc["folder"]
     return bool(tip) and (tip == t.get("start") or any(
-        git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in (base, f"refs/remotes/{remote_of(main)}/{base}")))
+        git(main, "merge-base", "--is-ancestor", tip, ref)[0] for ref in base_refs(s, t)))
 
 
 def ff_merge(s, t):

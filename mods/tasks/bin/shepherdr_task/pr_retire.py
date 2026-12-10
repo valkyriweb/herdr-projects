@@ -6,8 +6,9 @@ import re
 import stat
 import subprocess
 
-from .base import GIT_QUIET, WORKTREES, hc_json, now
-from .github import TIDY_AGAIN_MS, _cwds, released
+from .base import Fail, GIT_QUIET, WORKTREES, hc_json, now
+from .github import TIDY_AGAIN_MS, _cwds, released, remote_github, task_remote
+from .settings import configured_push_remote
 from .pull_batch import lifecycle
 
 GRACE = 24 * 60 * 60 * 1000
@@ -77,11 +78,11 @@ def identity(main, tree, branch):
     raise Keep("not a registered, unlocked task branch or a Git operation is in progress")
 
 
-def published(tree, head, branch, base, number):
+def published(tree, head, branch, base, number, remote=None):
     remotes = git(tree, "remote").splitlines()
-    if not remotes:
+    if not remotes or (remote and remote not in remotes):
         return False
-    remote = "origin" if "origin" in remotes else remotes[0]
+    remote = remote or ("origin" if "origin" in remotes else remotes[0])
     # A stale remote-tracking ref is not evidence that the commit still exists upstream.
     # GitHub keeps a read-only PR head ref even when the source branch is deleted. Trust it only if Git advertises it.
     refs = (f"refs/heads/{branch}", f"refs/heads/{base}", f"refs/pull/{number}/head")
@@ -169,7 +170,15 @@ def verify(s, t, pr):
     clean(tree)
     if head != pr.get("headRefOid"):
         raise Keep("the task branch no longer matches the finished pull request")
-    if not published(tree, head, branch, t.get("base") or "main", t["pr"]["number"]):
+    remote = None
+    if configured_push_remote(s) is not None:
+        try:
+            remote = task_remote(s)
+            if remote_github(str(tree), remote).lower() != t["pr"]["repo"].lower():
+                raise Keep("the finished pull request is not in the configured task repository")
+        except Fail as e:
+            raise Keep(str(e)) from e
+    if not published(tree, head, branch, t.get("base") or "main", t["pr"]["number"], remote):
         raise Keep("local commits are not verified on a live remote ref")
     return main, tree, branch, head
 
