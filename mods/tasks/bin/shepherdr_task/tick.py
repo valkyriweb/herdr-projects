@@ -539,7 +539,11 @@ def tick_turn(s, report):
             except Exception as e:  # never stops the tick
                 report.setdefault("github_error", []).append(f"{s.ref(t)}: {e}")
         if t.get("worktree") and t["state"] in ("running", "ready"):
-            facts(s, t, report)
+            try:
+                facts(s, t, report)
+            except Fail as e:
+                report.setdefault("github_error", []).append(f"{s.ref(t)}: {e}")
+                continue
             if t["state"] == "ready" and (t.get("pr") or {}).get("news"):
                 try:
                     pr_deliver(s, t, report)

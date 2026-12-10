@@ -942,6 +942,14 @@ def review_limits(s, t):
     return on, rounds
 
 
+def configured_push_remote(s):
+    """A routing setting belongs to the exact repo, never to Everywhere or a space."""
+    repos = read_settings().get("repos")
+    repo = repos.get(s.loc["folder"]) if isinstance(repos, dict) else None
+    tasks = repo.get("tasks") if isinstance(repo, dict) else None
+    return tasks.get("pushRemote") if isinstance(tasks, dict) else None
+
+
 def space_base(s, space=None):
     """The branch a space's new tasks branch from and merge into (Shepherdr settings > Tasks >
     Base branch, per space); "" when unset: the folder's current branch."""

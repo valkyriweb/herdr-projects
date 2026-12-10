@@ -8,9 +8,10 @@ import json
 import os
 import shlex
 
-from .base import git, now
-from .github import base_tip_ref, gh, github, pr_push, released, remote_of
-from .launch import current_base, git_quick
+from .base import Fail, git, now
+from .settings import configured_push_remote
+from .github import base_tip_ref, gh, github, local_task_base, pr_push, released, require_task_route, task_remote
+from .launch import current_base, fresh_start, git_quick
 
 GH_EVERY = 5 * 60000  # how often a stacked task's base branch is looked up on GitHub (the tick)
 
@@ -61,7 +62,7 @@ def merged_base(s, t, ask_github=True):
         return None
     main = s.loc["folder"]
     with released(s):
-        ok, there, _ = git_quick(main, "ls-remote", "--heads", remote_of(main), f"refs/heads/{base}", timeout=10)
+        ok, there, _ = git_quick(main, "ls-remote", "--heads", task_remote(s), f"refs/heads/{base}", timeout=10)
     if not ok or there:
         return None  # still there (a develop its release pull request merged from), or the remote couldn't say
     return {"into": done["baseRefName"], "tip": done.get("headRefOid"),
@@ -71,7 +72,7 @@ def merged_base(s, t, ask_github=True):
 def fork_point(s, t, tip, old):
     """The last commit t's branch took from its old base: from there on its commits are its own."""
     main, br = s.loc["folder"], t.get("branch")
-    for ref in (tip, f"refs/heads/{old}" if old else None, f"refs/remotes/{remote_of(main)}/{old}" if old else None):
+    for ref in (tip, f"refs/heads/{old}" if old else None, f"refs/remotes/{task_remote(s)}/{old}" if old else None):
         if ref and git(main, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0]:
             ok, mb, _ = git(main, "merge-base", br, ref)
             if ok and mb:
@@ -87,9 +88,20 @@ def move(s, t, into, tip=None, rebase=True):
     """Moves t onto base `into`: its record and its pull request's base, then (a started one, rebase allowed, nothing
     uncommitted) its branch, rebased with only its own commits and pushed when its pull request is open. Returns
     {from, to, fork, command, rebased (its new tip) | conflict (files) | todo (why it wasn't rebased), pr_error}."""
+    require_task_route(s, t)
     main, old = s.loc["folder"], t.get("base")
     wt = t.get("worktree") if t.get("mode") == "worktree" else None
     started = bool(wt and t.get("branch"))
+    pr = t.get("pr") or t.get("pr_seen") or {}
+    target_ref = None
+    if configured_push_remote(s) is not None:
+        if pr.get("repo") and not pr.get("closed") and not t.get("merged"):
+            target = github(s)
+            if not target or target.lower() != pr["repo"].lower():
+                raise Fail("Can't retarget a pull request outside the repository for tasks.pushRemote.")
+        if not local_task_base(s, t, into):
+            with released(s):
+                target_ref = fresh_start(main, into, task_remote(s), require_remote=True)
     fork = fork_point(s, t, tip, old) if started else None
     t.pop("base_by", None)
     if started:
@@ -106,14 +118,13 @@ def move(s, t, into, tip=None, rebase=True):
     t["base_was"] = {"base": old, "at": now(), **({"fork": fork} if fork else {})}
     s.dirty = True
     res = {"from": old, "to": into, "fork": fork}
-    pr = t.get("pr") or t.get("pr_seen") or {}
     if pr.get("number") and pr.get("repo") and not pr.get("closed") and not t.get("merged"):
         ok, _, err = gh("pr", "edit", str(pr["number"]), "--repo", pr["repo"], "--base", into)
         if not ok:
             res["pr_error"] = err or "gh pr edit failed"
     if not started or not os.path.isdir(wt):
         return res
-    ref = base_tip_ref(s, t, fetch=True) or into
+    ref = target_ref or base_tip_ref(s, t, fetch=True) or into
     target = ref.replace("refs/remotes/", "").replace("refs/heads/", "")
     res["command"] = command(target, fork)
     if not rebase:
