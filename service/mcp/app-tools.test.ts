@@ -27,9 +27,20 @@ function setup(tools: any[]) {
     },
   };
   const out: any[] = [];
+  const pending = new Map<number, (message: any) => void>();
   let now = 1_000_000;
-  const gw = new Gateway({ name: "demo", upstream: up, toAgent: (m) => out.push(m), data: mkdtempSync(join(tmpdir(), "shep-app-")), now: () => now });
-  return { gw, out, got, later: (ms: number) => (now += ms) };
+  const gw = new Gateway({ name: "demo", upstream: up, toAgent: (m) => {
+    out.push(m);
+    if ("id" in m && typeof m.id === "number") {
+      pending.get(m.id)?.(m);
+      pending.delete(m.id);
+    }
+  }, data: mkdtempSync(join(tmpdir(), "shep-app-")), now: () => now });
+  const reply = (id: number): Promise<any> => {
+    const got = out.find(m => m.id === id);
+    return got ? Promise.resolve(got) : new Promise(resolve => pending.set(id, resolve));
+  };
+  return { gw, out, got, reply, later: (ms: number) => (now += ms) };
 }
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -50,7 +61,7 @@ test("a server with its own search and execute (Code Mode, as Singular's search,
 });
 
 test("the open view's tools come with search's answer, and run through call: the page takes the job, answers, the agent gets it", async () => {
-  const { gw, out, got } = setup(SEARCHY);
+  const { gw, out, got, reply } = setup(SEARCHY);
   gw.fromAgent({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   await tick();
   expect((await gw.fromView("shepherdr/app-tools", { call: "c1", label: "demo · show", tools: BOARD })).result).toEqual({ count: 1 });
@@ -72,38 +83,34 @@ test("the open view's tools come with search's answer, and run through call: the
   const next = await gw.fromView("shepherdr/app-next", { call: "c1", wait: 1000 });
   expect(next.result.job).toMatchObject({ name: "add_card", title: "Add a card", input: { text: "hi" } });
   await gw.fromView("shepherdr/app-answer", { rid: next.result.job.rid, result: { content: [], structuredContent: { added: 1 } } });
-  await tick();
-  expect(out.at(-1)).toEqual({ jsonrpc: "2.0", id: 4, result: { content: [{ type: "text", text: 'Logs:\nadded\n\n{"added":1}' }] } });
+  expect(await reply(4)).toEqual({ jsonrpc: "2.0", id: 4, result: { content: [{ type: "text", text: 'Logs:\nadded\n\n{"added":1}' }] } });
   // code for the server's own tools still goes there
   gw.fromAgent({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "execute", arguments: { code: "return await tools.boards.list()" } } });
   expect(got.length).toBe(sent + 1);
   // view.search in code finds them too
   gw.fromAgent({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "execute", arguments: { code: "(await view.search('card')).map((t) => t.name)" } } });
-  await tick();
-  expect(out.at(-1).result.content[0].text).toBe('["view.add_card"]');
+  expect((await reply(6)).result.content[0].text).toBe('["view.add_card"]');
 });
 
 test("a page waiting gets the job at once; no view open, or one closed a while ago: the agent hears so", async () => {
-  const { gw, out, later } = setup(PLAIN);
+  const { gw, reply, later } = setup(PLAIN);
   gw.fromAgent({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-  await tick();
+  await reply(1);
   gw.fromAgent({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: ENTRY, arguments: { code: "view.add_card({})" } } });
-  await tick();
-  expect(out.at(-1).result.isError).toBe(true);
-  expect(out.at(-1).result.content[0].text).toContain("No view open");
+  const result = (await reply(2)).result;
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("No view open");
   await gw.fromView("shepherdr/app-tools", { call: "c1", label: "demo · show", tools: BOARD });
   const waiting = gw.fromView("shepherdr/app-next", { call: "c1", wait: 5000 });
   gw.fromAgent({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: ENTRY, arguments: { code: "return await view.add_card({ text: 'x' })" } } });
   const job = (await waiting).result.job;
   expect(job.input).toEqual({ text: "x" });
   await gw.fromView("shepherdr/app-answer", { rid: job.rid, error: "The person said no." });
-  await tick();
-  expect(out.at(-1)).toEqual({ jsonrpc: "2.0", id: 4, result: { content: [{ type: "text", text: "Error: The person said no." }], isError: true } });
+  expect(await reply(4)).toEqual({ jsonrpc: "2.0", id: 4, result: { content: [{ type: "text", text: "Error: The person said no." }], isError: true } });
   // the page stopped asking: its tools go
   later(60_000);
   gw.fromAgent({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: ENTRY, arguments: { code: "(await view.search()).length" } } });
-  await tick();
-  expect(out.at(-1).result.content[0].text).toBe("0");
+  expect((await reply(5)).result.content[0].text).toBe("0");
   // the view said it has none any more
   await gw.fromView("shepherdr/app-tools", { call: "c1", tools: [] });
   expect(gw.open.size).toBe(0);
