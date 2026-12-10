@@ -43,6 +43,19 @@ copies.
 - Tests never touch the real folders: shepherdr-task moves nothing when `SHEPHERDR_TASK_STORE`, `SHEPHERDR_TASK_SETTINGS` or
   `SHEPHERDR_NO_MIGRATE` is set. `shepherdr --root <scratch>` ignores `SHEPHERDR_HOME` and `XDG_*`.
 
+## Pull request refresh and worktree retirement
+
+The service coalesces concurrent PR reads by repository and machine and caches them for a minute. The task scheduler
+batches tracked PR numbers per repository, reading checks only for open PRs; branch discovery paginates a lightweight
+open-PR list without CI details. Missing checks don't hide a merge or closure and never green-light a scheduled merge.
+
+A Done task's registered PR worktree under the default root is eligible for retirement 24 hours after GitHub reports
+its merge or closure. The scheduler uses plain `git worktree remove` only on an idle checkout whose tip matches the
+finished PR and is reachable from a live remote branch or PR head ref. Uncommitted files, unpushed work, unknown ignored
+files, and a repository-wide stash all keep a checkout in place. Ignored build directories such as `node_modules` can go
+with an otherwise clean worktree. Neither branch is deleted, even for a PR worktree outside the default root (which
+is kept for manual cleanup). The scheduler's JSON tick output records removals and why it kept eligible worktrees.
+
 ## Checks
 
 A task runs only the ones for what it touched (the test files for its area, plus a type check or build if its change

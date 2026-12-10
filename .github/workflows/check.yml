@@ -1,4 +1,4 @@
-# Shepherdr's check on GitHub's runners, on every pull request to main and every push to main (a merge). A task
+# Shepherdr's check on GitHub's runners, on pull requests and pushes to main and the deployment branch. A task
 # waits for its pull request's run before it merges. A branch with no pull request can still be checked by hand:
 # gh workflow run check.yml --ref <branch>.
 #
@@ -13,9 +13,9 @@ name: Check
 on:
   # no paths-ignore here: a docs-only pull request must report a check too, or it could never merge
   pull_request:
-    branches: [main]
+    branches: [main, shep/3.2.32-kinds-port]
   push:
-    branches: [main]
+    branches: [main, shep/3.2.32-kinds-port]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'

@@ -2361,18 +2361,20 @@ class DoneWorktreesGo(unittest.TestCase):
         self.assertEqual(self.task["state"], "done")
         return os.path.isdir(wt)
 
-    def test_an_auto_merge_keeps_the_folder_while_its_agent_is_mid_turn(self):
-        self.assertTrue(self.auto_merge("working"))              # its turn after ready: not pulled out
-        self.live = []                                           # its agent ended (end_done after the grace)
+    def test_an_auto_merge_keeps_the_folder_until_retirement_even_after_its_agent_ends(self):
+        self.assertTrue(self.auto_merge("working"))
+        self.live = []
         self.later(self.tick.DONE_GRACE_MS + 1000)
-        self.pass_()
-        self.assertFalse(os.path.isdir(self.task["worktree"]))   # then its worktree goes
+        with unittest.mock.patch.object(self.tick.pr_retire, "lifecycle", return_value={}):
+            self.pass_()
+        self.assertTrue(os.path.isdir(self.task["worktree"]))  # no GitHub evidence for retirement yet
+        self.assertEqual(self.git(self.main, "branch", "--list", "--format=%(refname:short)", "task/1"), "task/1")
 
     def test_an_auto_merge_while_its_agent_asks_keeps_the_folder(self):
         self.assertTrue(self.auto_merge("blocked"))
 
-    def test_an_auto_merge_with_its_agent_idle_still_removes_the_folder(self):
-        self.assertFalse(self.auto_merge("idle"))                # as before: nothing mid-turn, gone at once
+    def test_an_auto_merge_with_its_agent_idle_still_waits_for_retirement(self):
+        self.assertTrue(self.auto_merge("idle"))
 
 
 class NewWorktrees(unittest.TestCase):
@@ -3819,6 +3821,12 @@ class ChecksUnreadable(PrLooks):
                 "elif a[:2] == ['pr', 'view']:\n    print(file('view.json'))\n"
                 "elif a[:2] == ['pr', 'merge']:\n"
                 f"    open(os.path.join({d!r}, 'view.json'), 'w').write(json.dumps({{'state': 'MERGED', 'mergeCommit': {{'oid': 'f00'}}}}))\n"
+                "elif a[:2] == ['api', 'graphql']:\n"
+                "    if any('statusCheckRollup' in x for x in a):\n"
+                "        if file('blip'):\n            sys.stderr.write('error connecting to api.github.com'); sys.exit(1)\n"
+                "        print(json.dumps({'data': {'repository': {'p41': None}}, 'errors': ["
+                "{'type': 'FORBIDDEN', 'path': ['repository', 'p41', 'statusCheckRollup']}]})); sys.exit(1)\n"
+                "    print(json.dumps({'data': {'repository': {'p41': json.loads(file('view.json'))}}}))\n"
                 "elif a[0] == 'api' and a[1].endswith('/status'):\n"
                 "    print(file('status.json') or json.dumps({'state': 'pending', 'statuses': []}))\n"
                 "elif a[0] == 'api' and '/check-runs' in a[1] and file('runs.json'):\n    print(file('runs.json'))\n"
@@ -3893,6 +3901,33 @@ class ChecksUnreadable(PrLooks):
         self.assertFalse(github.denied("error connecting to api.github.com"))
         self.assertTrue(github.denied(self.ERR))
         self.assertTrue(github.denied(self.DENIED))
+
+    def test_prefetch_detects_rest_check_failure_without_marking_token_denied(self):
+        t = self.said_ready()
+        self.github_says("BLOCKED", runs=[{"name": "test", "status": "completed", "conclusion": "failure"}])
+        with self.tick.answered(self.tick.prefetch(self.store)):
+            self.assertEqual(self.look(t, after=1000)[:2], ("working", "Back to its agent to fix"))
+        self.assertEqual(t["attention"], "Checks failing: test.")
+        self.assertNotIn("checks_unknown", t["pr"])
+        self.assertNotIn("github_checks", self.store.data)
+        with open(self.gh_log) as f:
+            calls = list(map(json.loads, f))
+        self.assertEqual(sum(a[:2] == ["api", "graphql"] for a in calls), 2)
+        self.assertIn(["api", "repos/o/r/commits/abc/check-runs?per_page=100"], calls)
+
+    def test_prefetch_blip_waits_without_rest_fanout_or_permission_warning(self):
+        t = self.said_ready()
+        self.github_says("CLEAN")
+        with open(os.path.join(self.dir, "blip"), "w") as f:
+            f.write("timeout")
+        with self.tick.answered(self.tick.prefetch(self.store)):
+            self.assertEqual(self.look(t)[:2], ("working", "Checks running"))
+        self.assertNotIn("github_checks", self.store.data)
+        self.assertFalse(t["_pr_fresh"])
+        with open(self.gh_log) as f:
+            calls = list(map(json.loads, f))
+        self.assertEqual(sum(a[:2] == ["api", "graphql"] for a in calls), 2)
+        self.assertFalse(any("/check-runs" in a[1] for a in calls if len(a) > 1))
 
 
 class Store:
@@ -7582,27 +7617,36 @@ class DoubleStart(unittest.TestCase):
             t = s.find(1)
             t.update(state="ready", worktree=self.folder, mode="worktree", branch="b",
                      pr={"number": 7, "repo": "o/r", "checked": 0})
+            s.data["tasks"] += [dict(t, id=2, pr={"number": 8, "repo": "o/r", "checked": 0}),
+                                dict(t, id=3, pr={"number": 9, "repo": "o/r", "closed": True,
+                                                  "terminal": {"state": "CLOSED"}, "checked": 0})]
             s.dirty = True
         asked, said = [], []
         view = {"state": "OPEN", "statusCheckRollup": [], "headRefOid": "abc"}
 
-        def pr_view(t):
+        def batch(repo, numbers):
             lock = os.path.join(self.store_mod.STORE, "." + os.path.basename(s.path) + ".lock")
             with open(lock, "a") as f:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the list were held
                 fcntl.flock(f, fcntl.LOCK_UN)
             said.append(self.run_cmd(self.commands.cmd_status, id="1", text="Answering a review", done=90, left="2m"))
-            asked.append(t["pr"]["number"])
-            return view
+            asked.append((repo, numbers))
+            return {7: view, 8: {**view, "checks_unknown": True, "runs_pending": True}, 9: {"state": "CLOSED"}}
 
-        with mock.patch.object(self.tick, "pr_view", pr_view), \
+        with mock.patch.object(self.tick.pull_batch, "views", batch), \
+                mock.patch.object(self.tick.pull_batch, "open_pulls") as opened, \
                 mock.patch.object(self.tick.ghnews_mod, "pr_comments", lambda *a: []), \
                 self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
-            found = self.tick.prefetch(s)
+            shared = {}
+            found = self.tick.prefetch(s, shared)
+            self.tick.prefetch(s, shared)  # even another list on this tick reuses the same repo read
+            opened.assert_not_called()
             with self.tick.answered(found):
+                self.assertTrue(self.tick.answer("view", "o/r", 8)["checks_unknown"])
+                self.assertEqual(self.tick.answer("view", "o/r", 9), {"state": "CLOSED"})
                 got = self.tick.answer("view", "o/r", 7)
                 self.assertIs(self.tick.answer("view", "o/r", 7), self.tick._ASK)  # used once
-        self.assertEqual((asked, got), ([7], view))
+        self.assertEqual((asked, got), ([("o/r", {7, 8, 9})], view))
         self.assertNotIn("queued", said[0])
         self.assertEqual(self.task(1)["progress"]["text"], "Answering a review")
 

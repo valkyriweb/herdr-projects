@@ -478,6 +478,8 @@ def check_rows(repo, sha):
 def note_checks(s, task, v):
     """Remembers on the folder's task list whether its GitHub checks could be read (`shepherdr doctor` warns while
     they can't), and on the task's pull request (the Accept card says so)."""
+    if v.get("checks_incomplete"):
+        return  # A timeout, truncation or racing head says nothing about the token's permissions.
     pr = task.get("pr") or {}
     if v.get("checks_unknown"):
         if not pr.get("checks_unknown"):
@@ -669,9 +671,10 @@ def queue_refusal(task, v):
 
 
 def drop_branch(s, task):
-    """After GitHub's merge queue merged it: its branch on GitHub goes, as --delete-branch would have
-    (gh refuses that flag on a queue, #801). Already gone (the repo deletes merged branches): fine."""
-    if task.get("branch"):
+    """Drop the merged remote branch outside managed worktrees, whose publication is checked at retirement.
+    Don't pass --delete-branch to gh: it can delete the branch before a queued merge completes (#801)."""
+    from .pr_retire import managed
+    if task.get("branch") and not managed(task):
         main = s.loc["folder"]
         # --no-verify: a pre-push hook (a typecheck) checks what is pushed; a deletion has nothing to
         # check, and the hook would hold the task list's lock for minutes (#1007).
@@ -1034,9 +1037,8 @@ def mid_turn(s, task):
 
 
 def finish(s, task, even_if_busy=False, quiet=False):
-    """Done, its branch merged: removes the worktree and branch when nothing is left uncommitted
-    there and no agent still works in it: none mid-turn (mid_turn()), and (unless the person merged
-    from Herdr) none running at all. Else tidy_done() removes them once its agents ended."""
+    """Mark the task Done. Managed PR worktrees wait for retirement; other worktrees are tidied as
+    soon as nothing is uncommitted and no agent is still working in them, or later by tidy_done()."""
     task["state"], task["done_at"] = "done", now()
     for k in ("attention", "merge_requested", "queue", "queued_at", "merge_queued", "kept_open", "base_hold", "queue_fail",
               "queue_out", "queue_refused", "dequeued", "merge_failed", "merge_failed_at", "merge_asked", "stopped_by", "stopped_why", "stopped_at",
@@ -1049,7 +1051,8 @@ def finish(s, task, even_if_busy=False, quiet=False):
     # quiet: a schedule's run that ended with nothing to review (ready --nothing / --told): nothing was accepted.
     if not quiet:
         after_accept(s, task)
-    if not task.get("worktree") or mid_turn(s, task) or (not even_if_busy and any(agent_running(k) for k in live_agents(s.key(task)))):
+    from .pr_retire import managed
+    if not task.get("worktree") or managed(task) or mid_turn(s, task) or (not even_if_busy and any(agent_running(k) for k in live_agents(s.key(task)))):
         return
     remove_worktree(s, task)
 
@@ -1215,8 +1218,9 @@ TIDY_AGAIN_MS = 3600000
 
 def tidy_due(t):
     """A Done task, merged or with nothing to merge, whose worktree is still on disk and may be looked at now."""
+    from .pr_retire import managed
     wt = t.get("worktree")
-    return bool(t.get("state") == "done" and t.get("mode") == "worktree" and wt and (t.get("merged") or t.get("nothing_to_merge"))
+    return bool(not managed(t) and t.get("state") == "done" and t.get("mode") == "worktree" and wt and (t.get("merged") or t.get("nothing_to_merge"))
                 and now() - (t.get("worktree_kept") or 0) >= TIDY_AGAIN_MS and os.path.isdir(wt))
 
 

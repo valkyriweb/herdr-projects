@@ -17,7 +17,7 @@ from .agents import (
 )
 from .provider import provider_cut, provider_error
 from .sessions import find_lost_logs, refresh_sessions
-from . import github as github_mod, ghnews as ghnews_mod
+from . import github as github_mod, ghnews as ghnews_mod, pull_batch, pr_retire
 from .github import (_ASK, _unsettled, already_merged, answer, answered, BEHIND, checks_state, collision, collision_reason, collision_words, CHECKS_NEVER, checks_missing, checks_since, drop_branch, merge_checks, expected_checks, finish, github, merged_here, needs_approval, note_checks, pr_for_branch, pr_merged, pr_pending, pr_problem,
                      pr_view, pr_wait, queue_dropped_why, released, queue_entry, queue_merge, queue_refusal, unqueue, tidy_done, tidy_due, update_main, watch_main)
 from .launch import default_space
@@ -167,6 +167,19 @@ def facts(s, t, report):
             pr["closed"] = True
         else:
             pr.pop("closed", None)
+        if v.get("state") in ("MERGED", "CLOSED"):
+            pr["terminal"] = {k: v[k] for k in ("state", "mergedAt", "closedAt", "headRefOid", "mergeCommit") if k in v}
+        elif v.get("state") == "OPEN":
+            pr.pop("terminal", None)
+        if v.get("state") == "CLOSED":
+            for k in ("checks", "wait", "needs_approval"):
+                pr.pop(k, None)
+            t.pop("merge_queued", None)
+            problem = pr_problem(v)
+            if problem != t.get("attention"):
+                t["attention"], t["attention_at"] = problem, now()
+                report["attention"].append(t["id"])
+            return
         if v.get("state") == "MERGED":
             if merge_held(s, t):
                 return
@@ -203,7 +216,7 @@ def facts(s, t, report):
                 pr["checks"] = word
             else:
                 pr.pop("checks", None)
-        t["_pr_fresh"] = not problem and not pr_pending(v) and not needs_approval(v) and not missing
+        t["_pr_fresh"] = not problem and not v.get("checks_unknown") and not pr_pending(v) and not needs_approval(v) and not missing
         # Ready only once its checks are done and GitHub knows it can merge (SHEP-175): Working till then.
         if (v.get("mergeable") or "").upper() == "MERGEABLE" and v.get("headRefOid"):
             pr["mergeable_head"] = v["headRefOid"]  # #1151: its later brief UNKNOWNs are no wait
@@ -421,11 +434,10 @@ def heads_up(s, t, report):
         report.setdefault("collides", []).append(s.ref(t))
 
 
-def prefetch(s):
-    """#1490: what this turn's facts() will ask GitHub (a pull request's view, its required checks, its comments; a
-    Working task's pull request opened by its agent), asked first with the list's lock let go: a few gh calls per
-    task, seconds each on a busy machine, held every other shepherdr-task here (a status line) past its wait. Returns
-    the answers for github.answered(); a task that changed meanwhile only asks again under the lock."""
+def prefetch(s, pr_reads=None):
+    """Batch tracked PR numbers and branch discovery with the task list's lock released (#1490)."""
+    if pr_reads is None:
+        pr_reads = {}
     asks = []
     for t in s.data["tasks"]:
         if not (t.get("worktree") and t["state"] in ("running", "ready")):
@@ -441,23 +453,44 @@ def prefetch(s):
         return {}
     repo = github(s) if any(not t.get("pr") for t in asks) else None
     found = {}
+    groups = {}
+    for t in asks:
+        pr = t.get("pr") or {}
+        terminal = pr.get("terminal") or {}
+        if terminal.get("state") == "MERGED":
+            found[("view", pr["repo"], pr["number"])] = terminal
+        elif target := pr.get("repo") or repo:
+            groups.setdefault(target, []).append(t)
     with released(s):
-        for t in asks:
-            pr = t.get("pr")
-            if not pr:
-                if repo:
-                    found[("branch", repo, t["branch"])] = pr_for_branch(t, repo)
-                continue
-            key = (pr["repo"], pr["number"])
-            v = found[("view",) + key] = pr_view(t)
-            if not isinstance(v, dict):
-                continue
-            if t.get("auto_merge") and any(_unsettled(c) for c in v.get("statusCheckRollup") or []):
-                found[("required",) + key] = github_mod.required_checks(t)
-            w = pr.get("watch") or {}
-            if t["state"] == "ready" and v.get("state") == "OPEN" and (
-                    w.get("since") != (t.get("ready_at") or 0) or now() - (w.get("checked") or 0) >= PR_NEWS_EVERY):
-                found[("comments",) + key] = ghnews_mod.pr_comments(pr["repo"], pr["number"])
+        for target, tasks in groups.items():
+            key = target.lower()
+            cached = pr_reads.setdefault(("views", key), {})
+            needed = {p["number"] for t in tasks if (p := t.get("pr")) and p["number"] not in cached}
+            if needed:
+                read = pull_batch.views(target, needed)
+                cached.update({n: read.get(n) for n in needed})
+            if any(not t.get("pr") for t in tasks) and ("open", key) not in pr_reads:
+                pr_reads[("open", key)] = pull_batch.open_pulls(target)
+            opened = pr_reads.get(("open", key))
+            for t in tasks:
+                pr = t.get("pr")
+                if not pr:
+                    if opened is not None:
+                        found[("branch", target, t["branch"])] = next((p for p in opened.values()
+                            if not p.get("isCrossRepository") and p["headRefName"] == t["branch"]
+                            and p["baseRefName"] == (t.get("base") or "main")), None)
+                    continue
+                n = pr["number"]
+                v = cached[n]
+                found[("view", target, n)] = v
+                if not v or v.get("state") != "OPEN":
+                    continue
+                if t.get("auto_merge") and any(_unsettled(c) for c in v.get("statusCheckRollup") or []):
+                    found[("required", target, n)] = github_mod.required_checks(t)
+                w = pr.get("watch") or {}
+                if t["state"] == "ready" and (w.get("since") != (t.get("ready_at") or 0)
+                        or now() - (w.get("checked") or 0) >= PR_NEWS_EVERY):
+                    found[("comments", target, n)] = ghnews_mod.pr_comments(target, n)
     return found
 
 
@@ -477,11 +510,11 @@ def stack_pass(s, t, report):
         **{k: res[k] for k in ("rebased", "conflict", "todo", "told", "pr_error") if res.get(k)}})
 
 
-def tick_store(s, report):
+def tick_store(s, report, pr_reads=None):
     """One folder's turn: Ready tasks back at work are Working again, merged tasks become done,
     auto-merges go when they can, and queued tasks start once what they wait for is done."""
     try:
-        found = prefetch(s)
+        found = prefetch(s, pr_reads)
     except Exception as e:  # never stops the tick: each asks under the lock as before
         report.setdefault("github_error", []).append(f"prefetch: {e}")
         found = {}
@@ -639,7 +672,7 @@ def end_done_pass(report, folder=None, pressed=False):
     for p in store_files(folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []
-        if not d or not os.path.isdir(d.get("folder") or "") or not any(ending(t) or tidy_due(t) for t in tasks):
+        if not d or not os.path.isdir(d.get("folder") or "") or not any(ending(t) or tidy_due(t) or pr_retire.due(t) for t in tasks):
             continue
         with Store(locate(d["folder"])) as s:
             for t in s.data["tasks"]:
@@ -650,6 +683,10 @@ def end_done_pass(report, folder=None, pressed=False):
                         tidy_done(s, t, report)
                     except Exception as e:  # never stops ending the others
                         report.setdefault("tidy_error", []).append(f"{s.ref(t)}: {e}")
+            try:
+                pr_retire.retire(s, report)
+            except Exception as e:  # never stops ending the other lists
+                report.setdefault("tidy_error", []).append(f"{s.loc['folder']}: {e}")
     if ended:
         # Ended terminals leave hc's list too (a moment after: hc rm takes finished ones only).
         time.sleep(1)
@@ -877,6 +914,7 @@ def cmd_tick(args):
         archive_pass(report, args.folder)
     except Exception as e:  # never stops the queue
         report["archive_error"] = str(e)
+    pr_reads = {}
     for p in store_files(args.folder):
         d = read_list(p)
         tasks = (d or {}).get("tasks") or []
@@ -884,7 +922,7 @@ def cmd_tick(args):
                 t.get("state") in ("queued", "scheduled", "ready") or (t.get("worktree") and t.get("state") == "running") for t in tasks)):
             continue
         with Store(locate(d["folder"])) as s:
-            tick_store(s, report)
+            tick_store(s, report, pr_reads)
     try:
         news_pass(report, args.folder)
     except Exception as e:  # never stops the queue
