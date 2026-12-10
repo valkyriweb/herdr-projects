@@ -3,14 +3,57 @@
 // files, gh's checks), as the window's Changes and Pull request read them. The task's record names the folder; a
 // page names only a view and a path inside it.
 import type { Hub } from "./hub.ts";
-import { exec } from "./model.ts";
 import * as W from "../core/worktree.js";
 import type { Diff, DiffFile, FileText, Patch, PullRequest, TreeFiles } from "../web/shared/types.ts";
 
-const { READ, against, changedFiles, PR_FIELDS, prOf, VIEW_WORDS, LIST_DIR, dirEntries, MARK_ARGS, markOf, PER_FOLDER } = W as any;
+const { READ, against, changedFiles, prOf, VIEW_WORDS, LIST_DIR, dirEntries, MARK_ARGS, markOf, PER_FOLDER } = W as any;
 import { HOME } from "./paths.ts";
 
-export type Where = { folder: string; machine: string | null; base?: string | null; start?: string | null; branch?: string | null; pr?: { number: number; repo?: string } | null };
+export type Where = { folder: string; machine: string | null; base?: string | null; start?: string | null; branch?: string | null; prEnded?: boolean; pr?: { number: number; repo?: string; closed?: boolean } | null };
+
+// The scheduler also refreshes PRs every minute. Share pending and completed reads across worktrees, not machines.
+const PR_REFRESH = 60_000;
+type Runner = (argv: string[], cwd?: string) => Promise<{ code: number; stdout: string; stderr: string }>;
+const openCache = new WeakMap<Hub, Map<string, { expires: number; result: Promise<any[]> }>>();
+const OPEN_PULLS = `query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: [OPEN], first: 100, after: $endCursor) {
+      pageInfo { endCursor hasNextPage }
+      nodes { number title state isDraft url headRefName baseRefName additions deletions changedFiles isCrossRepository
+        statusCheckRollup { contexts(first: 100) { nodes {
+          __typename
+          ... on StatusContext { context state targetUrl }
+          ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
+        } } }
+      }
+    }
+  }
+}`;
+
+async function openPulls(hub: Hub, machine: string | null, repo: string, sh: Runner) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("GitHub repository should be owner/name.");
+  const [owner, name] = repo.split("/");
+  let cache = openCache.get(hub);
+  if (!cache) openCache.set(hub, cache = new Map());
+  const key = JSON.stringify([machine, repo.toLowerCase()]);
+  const now = Date.now();
+  for (const [k, read] of cache) if (read.expires <= now) cache.delete(k);
+  const existing = cache.get(key);
+  if (existing) return existing.result;
+  const read = { expires: Infinity, result: (async () => {
+    const r = await sh(["gh", "api", "graphql", "--paginate", "--slurp", "-f", "owner=" + owner, "-f", "name=" + name, "-f", "query=" + OPEN_PULLS]);
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || "GitHub didn't answer.");
+    return (JSON.parse(r.stdout) as any[]).flatMap(page => page.data.repository.pullRequests.nodes)
+      .filter(p => p?.state === "OPEN")
+      .map(p => ({ ...p, statusCheckRollup: (p.statusCheckRollup?.contexts.nodes ?? []).filter(Boolean)
+        .map((c: any) => ({ ...c, workflowName: c.checkSuite?.workflowRun?.workflow?.name })) }));
+  })() };
+  cache.set(key, read);
+  // Share failures too, rather than fanning out during an outage.
+  const expire = () => { read.expires = Date.now() + PR_REFRESH; };
+  void read.result.then(expire, expire);
+  return read.result;
+}
 
 const MAX_FILES = 5000, MAX_TEXT = 400_000;
 const STATUS: Record<string, DiffFile["status"]> = { A: "added", M: "modified", D: "deleted", U: "modified" };
@@ -28,20 +71,25 @@ export async function worktree(hub: Hub, w: Where, what: string, path?: string):
   const git = (args: string[]) => sh(["git", ...READ, ...args]);
 
   if (what === "pr") {
-    // as the window's Pull request (mods/task-pr ask()): { pr }, or { why } there's none, or { error }
     if (!w.pr?.number && !w.branch) return { why: VIEW_WORDS.noBranch };
-    const r = w.pr?.number && w.pr.repo ? await sh(["gh", "pr", "view", String(w.pr.number), "--repo", w.pr.repo, "--json", PR_FIELDS])
-      : await sh(["gh", "pr", "view", w.branch!, "--json", PR_FIELDS]).catch(() => null);
-    if (!r) return { why: VIEW_WORDS.noPr };
-    const err = (r.stderr || r.stdout).trim();
-    if (r.code !== 0) {
-      if (!w.pr && /no pull requests? found|not a git repository|none of the git remotes|no git remotes/i.test(err)) return { why: VIEW_WORDS.noPr };
-      return { error: err.split("\n")[0] || "GitHub didn't answer." };
-    }
-    const p = prOf(JSON.parse(r.stdout));
-    const pr: PullRequest = { number: p.number, title: p.title, state: p.state, url: p.url, head: p.head, base: p.base, add: p.add, del: p.del, files: p.files,
-      checks: p.checks.map((c: any) => ({ name: c.name, state: c.state, ...(c.url ? { url: c.url } : {}), ...(c.workflow ? { workflow: c.workflow } : {}) })) };
-    return { pr };
+    const noOpen = { why: "This task has no open pull request." };
+    if (w.prEnded || w.pr?.closed) return noOpen;
+    try {
+      let repo = w.pr?.repo;
+      if (!repo) {
+        const r = await sh(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+        if (r.code !== 0 || !r.stdout.trim()) return noOpen;
+        repo = r.stdout.trim();
+      }
+      const rows = await openPulls(hub, w.machine, repo, sh);
+      const row = w.pr?.number ? rows.find(p => p.number === w.pr!.number)
+        : rows.find(p => !p.isCrossRepository && p.headRefName === w.branch && (!w.base || p.baseRefName === w.base));
+      if (!row) return noOpen;
+      const p = prOf(row);
+      const pr: PullRequest = { number: p.number, title: p.title, state: p.state, url: p.url, head: p.head, base: p.base, add: p.add, del: p.del, files: p.files,
+        checks: p.checks.map((c: any) => ({ name: c.name, state: c.state, ...(c.url ? { url: c.url } : {}), ...(c.workflow ? { workflow: c.workflow } : {}) })) };
+      return { pr };
+    } catch (e) { return { error: (e as Error).message }; }
   }
   if (what === "dir") {
     // one folder of the task's (the window's Files lists them one at a time, as you open them)

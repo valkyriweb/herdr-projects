@@ -7582,27 +7582,36 @@ class DoubleStart(unittest.TestCase):
             t = s.find(1)
             t.update(state="ready", worktree=self.folder, mode="worktree", branch="b",
                      pr={"number": 7, "repo": "o/r", "checked": 0})
+            s.data["tasks"] += [dict(t, id=2, pr={"number": 8, "repo": "o/r", "checked": 0}),
+                                dict(t, id=3, pr={"number": 9, "repo": "o/r", "closed": True,
+                                                  "terminal": {"state": "CLOSED"}, "checked": 0})]
             s.dirty = True
         asked, said = [], []
         view = {"state": "OPEN", "statusCheckRollup": [], "headRefOid": "abc"}
 
-        def pr_view(t):
+        def batch(repo):
             lock = os.path.join(self.store_mod.STORE, "." + os.path.basename(s.path) + ".lock")
             with open(lock, "a") as f:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the list were held
                 fcntl.flock(f, fcntl.LOCK_UN)
             said.append(self.run_cmd(self.commands.cmd_status, id="1", text="Answering a review", done=90, left="2m"))
-            asked.append(t["pr"]["number"])
-            return view
+            asked.append(repo)
+            return {7: view, 8: view}
 
-        with mock.patch.object(self.tick, "pr_view", pr_view), \
+        with mock.patch.object(self.tick.pull_batch, "open_pulls", batch), \
+                mock.patch.object(self.tick.pull_batch, "lifecycle", return_value={}) as lifecycle, \
                 mock.patch.object(self.tick.ghnews_mod, "pr_comments", lambda *a: []), \
                 self.store_mod.Store(self.store_mod.locate(self.folder)) as s:
-            found = self.tick.prefetch(s)
+            shared = {}
+            found = self.tick.prefetch(s, shared)
+            self.tick.prefetch(s, shared)  # even another list on this tick reuses the same repo read
+            self.assertEqual([call.args for call in lifecycle.call_args_list], [("o/r", []), ("o/r", [])])
             with self.tick.answered(found):
+                self.assertEqual(self.tick.answer("view", "o/r", 8), view)
+                self.assertEqual(self.tick.answer("view", "o/r", 9), {"state": "CLOSED"})
                 got = self.tick.answer("view", "o/r", 7)
                 self.assertIs(self.tick.answer("view", "o/r", 7), self.tick._ASK)  # used once
-        self.assertEqual((asked, got), ([7], view))
+        self.assertEqual((asked, got), (["o/r"], view))
         self.assertNotIn("queued", said[0])
         self.assertEqual(self.task(1)["progress"]["text"], "Answering a review")
 
