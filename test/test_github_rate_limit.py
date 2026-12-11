@@ -1,3 +1,4 @@
+import home_guard
 import sys
 import unittest
 from pathlib import Path
@@ -36,7 +37,7 @@ class TestGitHubRateLimitGuard(unittest.TestCase):
             return False, "", "HTTP 403: API rate limit exceeded"
 
         with mock.patch.object(gh_mod, "gh", side_effect=fake_gh):
-            result = gh_mod.pr_view({"pr": {"number": 42, "repo": "valkyriweb/herdr-projects"}})
+            result = gh_mod.pr_view({"pr": {"number": 42, "repo": "owner/repo"}})
 
         self.assertIsNone(result)
         self.assertEqual(len(calls), 1, "rate-limited pr_view must not issue fallback gh calls")
