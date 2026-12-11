@@ -474,13 +474,24 @@ PENDING = {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED", "EXPECTED
 VIEW = "state,mergeable,headRefOid,mergeCommit,reviewDecision,mergeStateStatus"
 # SHEP-179: a token that may read a pull request but not its checks (a fine-grained one without Checks: read, as
 # the exe.dev GitHub integration's) gets GitHub's "Resource not accessible" for them: a permission, never a blip.
-DENIED = ("resource not accessible", "http 403", "must have", "not have permission", "insufficient scope")
+# Do NOT treat generic HTTP 403 rate-limit errors as permission denials, or every exhausted-quota poll amplifies
+# into 4-5 fallback REST calls.
+DENIED = ("resource not accessible", "must have", "not have permission", "insufficient scope")
+RATE_LIMITED = ("rate limit", "secondary rate limit", "abuse detection", "http 429", "too many requests")
 CANT_READ_CHECKS = "Can't read GitHub checks here: check them on GitHub."
 CHECKS_PERMISSION = "Checks: read and Commit statuses: read"
 
 
+def rate_limited(err):
+    low = (err or "").lower()
+    return any(x in low for x in RATE_LIMITED)
+
+
 def denied(err):
-    return any(x in (err or "").lower() for x in DENIED)
+    low = (err or "").lower()
+    if rate_limited(low):
+        return False
+    return any(x in low for x in DENIED)
 
 
 def pr_view(task):
@@ -490,9 +501,13 @@ def pr_view(task):
     pr = task["pr"]
     view = lambda fields: gh("pr", "view", str(pr["number"]), "--repo", pr["repo"], "--json", fields)
     ok, out, err = view(VIEW + ",statusCheckRollup")
+    if not ok and rate_limited(err):
+        return None
     rest = not ok and denied(err)
     if rest:
-        ok, out, _ = view(VIEW)
+        ok, out, err = view(VIEW)
+        if not ok and rate_limited(err):
+            return None
     try:
         v = json.loads(out) if ok else None
     except ValueError:
