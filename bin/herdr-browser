@@ -1,16 +1,16 @@
 #!/bin/sh
 # herdr-browser: a Herdr task's own browser (HERD-57). agent-browser at the version Herdr pins, on
-# the task's own session and profile, so every agent of a task drives the same browser and its
-# sign-ins stay with the task:
+# the task's own session. One task at a time can use the shared Chrome profile, so sign-ins
+# survive closing a task's browser:
 #   session  herdr-<task>               (agent-browser --session; a <task> over 32 characters is cut to its
 #            last 20 and a hash of the task's key: herdr-<tail>-<8 hex>, as agent-browser's socket path is short)
-#   profile  ~/.local/state/shepherdr/browser/<task>    (a Chrome profile folder: cookies and sign-ins kept;
-#            ~/.herdr/browser/<task> on a machine whose Shepherdr data hasn't moved to its own folders yet)
+#   profile  ~/Library/Application Support/herdr-browser/profile (macOS)
+#            ~/.local/share/herdr-browser/profile (Linux)
 # <task> is the task's herdr.task key (<slug>#<id>) made safe for a name: ".config-herdr-app#57"
 # is "config-herdr-app-57". Which task: --task <key>, else $HERDR_BROWSER_TASK (herdr-task gives
 # its workers that), else the herdr.task label of the terminal it runs in ($HC_TERMINAL_ID).
 #
-# Beside the profile, plain files Herdr reads (herdr-task tick, the task panel's Browser view):
+# In Shepherdr's browser state folder, plain files Herdr reads (herdr-task tick, Browser view):
 #   <task>.task   the task's key, so a tick can find its task again
 #   <task>.used   touched by every agent command: tick closes a browser idle past its setting
 #   <task>.you    the person drives it (Take over in the panel): acting commands are refused while
@@ -314,18 +314,14 @@ if [ ${#name} -gt 32 ]; then
   [ -n "$h" ] || h=$(printf %s "$task" | shasum -a 256 2>/dev/null | cut -c1-8)
   session="herdr-$(printf %s "$name" | tail -c 20 | sed 's/^-*//')-$h"
 fi
-profile="$root/$name"
+case "$(uname -s)" in
+  Darwin) profile="$HOME/Library/Application Support/herdr-browser/profile" ;;
+  *) profile="$HOME/.local/share/herdr-browser/profile" ;;
+esac
 # A browser made before the data moved keeps the path it was started with (~/.herdr/browser/<name>, a link to the
 # same folder now): agent-browser's running session knows it by that path. New ones use the new place.
-old="$HOME/.herdr/browser/$name"
-if [ "$root" != "$HOME/.herdr/browser" ] && [ -d "$old" ] && [ -d "$profile" ] \
-   && [ "$(cd "$old" && pwd -P)" = "$(cd "$profile" && pwd -P)" ] && [ ! -f "$root/$name.new" ]; then
-  profile=$old
-elif [ ! -d "$profile" ] && [ "$root" != "$HOME/.herdr/browser" ]; then
-  mkdir -p "$root" 2>/dev/null; : > "$root/$name.new" 2>/dev/null || true   # made at the new place: always the new path from now on
-fi
 if [ -n "${show-}" ]; then
-  printf '{"task":"%s","session":"%s","profile":"%s","pin":"%s"}\n' "$task" "$session" "$profile" "$PIN"
+  printf '{"task":%s,"session":"%s","profile":%s,"pin":"%s"}\n' "$(json_str "$task")" "$session" "$(json_str "$profile")" "$PIN"
   exit 0
 fi
 
@@ -451,4 +447,74 @@ export AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:---force-prefers-reduced-motion}
 # so the stream's own are kept small and cheap.
 export AGENT_BROWSER_STREAM_MAX_WIDTH="${AGENT_BROWSER_STREAM_MAX_WIDTH:-320}"
 export AGENT_BROWSER_STREAM_QUALITY="${AGENT_BROWSER_STREAM_QUALITY:-40}"
-exec "$bin" --session "$session" --profile "$profile" "$@"
+# Listing sessions must not launch Chrome or take the profile lock.
+[ "$verb" != session ] || exec "$bin" --session "$session" "$@"
+
+# Chrome enforces the profile lock. Serialize launch/configuration too: agent-browser removes
+# DevToolsActivePort before launching, so a competing launch must never reach agent-browser.
+# Track the session against the current Chrome lock, not the last task to request the profile.
+exec python3 -c '
+import fcntl, json, os, socket, subprocess, sys
+from pathlib import Path
+
+profile, binary, session, verb, *args = sys.argv[1:]
+profile = Path(profile)
+command = [binary, "--session", session]
+
+def fail(message):
+    print(f"herdr-browser: {message}", file=sys.stderr)
+    sys.exit(5)
+
+def chrome_lock():
+    try:
+        lock = os.readlink(profile / "SingletonLock")
+    except FileNotFoundError:
+        return None
+    host, _, pid = lock.rpartition("-")
+    if host in (socket.gethostname(), socket.gethostname().split(".")[0]) and pid.isdecimal() and int(pid) > 0:
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return lock
+
+owner = profile.parent / ".owner"
+identity = [session, os.environ.get("AGENT_BROWSER_NAMESPACE", ""),
+            os.environ.get("AGENT_BROWSER_SOCKET_DIR") or os.environ.get("XDG_RUNTIME_DIR") or ""]
+
+def owns_profile(current):
+    try:
+        return json.loads(owner.read_text()) == [current, *identity]
+    except (FileNotFoundError, ValueError):
+        return False
+
+try:
+    profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (profile.parent / ".command-lock").open("a") as lock:
+        closing = verb in ("close", "quit", "exit")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if closing else fcntl.LOCK_NB))
+        except BlockingIOError:
+            fail("a task browser command is running. Retry when it finishes.")
+        if closing:
+            if "--all" in args:
+                fail("close only this task’s browser; omit --all.")
+            # Do not configure or open Chrome to close a session.
+            for key in tuple(os.environ):
+                if key.startswith("AGENT_BROWSER_") and key not in ("AGENT_BROWSER_SOCKET_DIR", "AGENT_BROWSER_NAMESPACE"):
+                    del os.environ[key]
+        else:
+            current = chrome_lock()
+            if current and not owns_profile(current):
+                fail("the shared Chrome profile is busy. Close the other task browser, then retry.")
+            profile.mkdir(mode=0o700, exist_ok=True)
+            command += ["--profile", str(profile)]
+        status = subprocess.call(command + args)
+        if not closing and (current := chrome_lock()):
+            owner.write_text(json.dumps([current, *identity]))
+        sys.exit(status)
+except OSError as e:
+    fail(f"cannot use the shared Chrome profile: {e}")
+' "$profile" "$bin" "$session" "$verb" "$@"
