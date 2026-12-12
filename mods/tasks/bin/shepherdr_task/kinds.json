@@ -5,6 +5,7 @@
     "model: the flag that picks a model, or null when the CLI has none (amp: its mode is the model).",
     "effort: the flag that sets reasoning and its levels; style: flag (--thinking high),",
     "  config (codex: -c model_reasoning_effort=\"high\"), bracket (cursor-agent: model[effort=high]).",
+    "  onlyFor: a level available only on the listed model ids, never on an unknown model.",
     "resume: how a saved session comes back: flag (--resume <id>), sub (codex resume <id>),",
     "  thread (amp threads continue <id>).  fork: the flag that copies a session instead, if any:",
     "  a string takes the id (pi --fork <id>); { \"flag\", \"style\": \"switch\" } goes with resume",
@@ -39,7 +40,8 @@
   },
   "codex": {
     "name": "Codex", "run": ["codex", "--no-daemon"],
-    "model": "-m", "effort": { "flag": "model_reasoning_effort", "style": "config", "levels": ["low", "medium", "high", "xhigh"] },
+    "model": "-m", "effort": { "flag": "model_reasoning_effort", "style": "config", "levels": ["low", "medium", "high", "xhigh", "persistent"],
+      "onlyFor": { "persistent": ["gpt-6.3-astra", "gpt-6.3-astra-200k", "clawrouter/gpt-6.3-astra", "clawrouter/gpt-6.3-astra-200k"] } },
     "resume": { "style": "sub", "sub": "resume" }, "fork": null,
     "full": ["--dangerously-bypass-approvals-and-sandbox"],
     "perms": [{ "id": "read-only", "label": "Read only" }, { "id": "auto", "label": "Auto" }, { "id": "full", "label": "Full access" }],

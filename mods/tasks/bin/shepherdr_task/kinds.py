@@ -33,10 +33,11 @@ def key_of(argv):
     return prog
 
 
-def levels(key):
-    """The reasoning levels a kind takes, [] when it has none."""
-    k = kind(key)
-    return list(((k or {}).get("effort") or {}).get("levels") or [])
+def levels(key, model=None):
+    """Only the levels available for this model. Unknown models get the unrestricted levels."""
+    effort = (kind(key) or {}).get("effort") or {}
+    only = effort.get("onlyFor") or {}
+    return [level for level in effort.get("levels") or [] if level not in only or model in only[level]]
 
 
 def start_argv(key, pick):
@@ -48,8 +49,9 @@ def start_argv(key, pick):
     a = list(k["run"])
     model, effort = pick.get("model"), pick.get("effort")
     eff = k.get("effort") or {}
-    if effort and eff.get("levels") and effort not in eff["levels"]:
-        raise ValueError(f"{k['name']} has no {effort!r} reasoning level: one of {', '.join(eff['levels'])}.")
+    allowed = levels(key, model)
+    if effort and eff.get("levels") and effort not in allowed:
+        raise ValueError(f"{k['name']} has no {effort!r} reasoning level: one of {', '.join(allowed)}.")
     if model and k.get("model"):
         if eff.get("style") == "bracket" and effort:
             model = re.sub(r"\[effort=[^\]]*\]$", "", model) + f"[effort={effort}]"

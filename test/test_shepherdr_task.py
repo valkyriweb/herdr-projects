@@ -11882,3 +11882,193 @@ class StackedTasks(unittest.TestCase):
         self.assertIn("git rebase --onto origin/main", str(e.exception))
         self.assertEqual(b["base"], "main")
         self.assertEqual(b["state"], "running")
+
+
+class PersistentEffort(unittest.TestCase):
+    """One explicit effort, limited to the Codex Astra family. No agent or provider is started."""
+    def setUp(self):
+        from unittest import mock
+        ExtraFlags.setUp(self)
+        patch = mock.patch.object(self.settings, "cli_env", return_value="")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    run_cmd = ExtraFlags.run_cmd
+    with_task = ExtraFlags.with_task
+    argv = ExtraFlags.argv
+    model = "clawrouter/gpt-6.3-astra-200k"
+    profile = "--profile=clawrouter-personal"
+    override = 'model_reasoning_effort="persistent"'
+
+    def test_kinds_limit_persistent_to_codex_astra(self):
+        from shepherdr_task import kinds
+        for model in ("gpt-6.3-astra", "gpt-6.3-astra-200k", "clawrouter/gpt-6.3-astra", self.model):
+            self.assertIn("persistent", kinds.levels("codex", model))
+            self.assertIn(self.override, kinds.start_argv("codex", {"model": model, "effort": "persistent"}))
+        for agent, model in (("codex", None), ("codex", "gpt-6.2-astra"), ("pi", self.model), ("claude", self.model)):
+            self.assertNotIn("persistent", kinds.levels(agent, model))
+            with self.assertRaisesRegex(ValueError, "persistent"):
+                kinds.start_argv(agent, {"model": model, "effort": "persistent"})
+        with self.assertRaisesRegex(self.Fail, "Persistent effort requires Codex"):
+            self.run_cmd(self.commands.cmd_add, title="Pi", agent="pi", model=self.model, effort="persistent")
+
+    def test_cli_add_stores_pick_and_builds_exact_argv(self):
+        from unittest import mock
+        from shepherdr_task import cli, launch, revive
+        args = ["shepherdr-task", "add", "Astra", "--effort", "persistent", "--agent", "codex",
+                "--model", self.model, "--flags=" + self.profile, "--folder", self.folder, "--json"]
+        out = self.io.StringIO()
+        with mock.patch.object(sys, "argv", args), self.redirect(out):
+            self.assertEqual(cli.main(), 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["effort"], "persistent")
+        saved = self.with_task(1, lambda s, t: t)
+        self.assertEqual((saved["agent"], saved["model"], saved["effort"]), ("codex", self.model, "persistent"))
+        argv = self.argv(1)
+        self.assertEqual(argv, ["codex", "--no-daemon", self.profile, "-m", self.model, "-c", self.override,
+                                "-c", 'service_tier="default"', "-s", "workspace-write", "-a", "on-request"])
+        self.assertEqual(self.settings.argv_model(argv), (self.model, "persistent"))
+        resumed = launch.resume_argv(argv, "session")
+        kind, base = revive.base_argv(resumed + ["continue"])
+        self.assertEqual(base, argv)
+        self.assertEqual(revive.resume_argv(kind, base, "session"), resumed)
+        self.assertEqual(self.settings.argv_model(resumed), (self.model, "persistent"))
+
+    def test_add_edit_and_start_validate_the_final_pick(self):
+        for agent, model in (("claude", self.model), ("codex", None), ("codex", "gpt-6.2-astra"),
+                             ("codex", self.model + "-other"), ("codex", "other/gpt-6.3-astra")):
+            with self.subTest(agent=agent, model=model), self.assertRaisesRegex(self.Fail, "[Pp]ersistent.*Codex.*gpt-6.3-astra"):
+                self.run_cmd(self.commands.cmd_add, title="Wrong model", agent=agent, model=model, effort="persistent")
+        self.run_cmd(self.commands.cmd_add, title="Astra", set=["effort=persistent", "model=" + self.model, "agent=codex"])
+        with self.assertRaisesRegex(self.Fail, "[Pp]ersistent"):
+            self.run_cmd(self.commands.cmd_edit, id="1", model="gpt-6.2-astra")
+        with self.assertRaisesRegex(self.Fail, "[Pp]ersistent"):
+            self.run_cmd(self.commands.cmd_start, id="1", agent="claude", effort="persistent")
+        self.run_cmd(self.commands.cmd_edit, id="1", model="gpt-6.2-astra", effort="default")
+        self.assertNotIn(self.override, self.argv(1))
+        self.run_cmd(self.commands.cmd_edit, id="1", model="gpt-6.3-astra", effort="persistent")
+        self.assertIn(self.override, self.argv(1))
+        with self.assertRaisesRegex(self.Fail, "use --effort"):
+            self.flags.parse("codex", "-c " + self.override)
+
+    def test_role_picks_and_reviewer_command(self):
+        import shlex
+        from shepherdr_task import launch
+        pick = {"agent": "codex", "model": self.model, "effort": "persistent", "fast": False}
+        with open(self.settings_file, "w") as f:
+            json.dump({"everywhere": {"worker": pick, "reviewer": pick, "tasks": {"review_rounds": 1,
+                       "codex_flags": [self.profile]}}}, f)
+        self.run_cmd(self.commands.cmd_add, title="Review")
+        self.assertIn(self.override, self.argv(1))
+        lines = self.with_task(1, lambda s, t: self.settings.task_settings(s, t))
+        review = next(x["value"] for x in lines if x["label"] == "Reviewer")
+        cmd = shlex.split(review["command"])
+        self.assertIn(self.override, cmd)
+        self.assertIn(self.profile, cmd)
+        run = ["hc", "run", "--bg", "--name", "test-review", "--", *cmd]
+        self.assertTrue(launch.helper_hc(run + ["Review this"]))
+        self.assertFalse(launch.helper_hc(run + ["-c", 'sandbox_mode="danger-full-access"', "Review this"]))
+        with self.assertRaisesRegex(self.Fail, "[Pp]ersistent"):
+            self.run_cmd(self.commands.cmd_edit, id="1", reviewer_model="gpt-6.2-sol")
+        with self.assertRaisesRegex(self.Fail, "[Pp]ersistent"):
+            self.run_cmd(self.commands.cmd_edit, id="1", reviewer="claude", reviewer_effort="persistent")
+        with self.assertRaisesRegex(self.Fail, "[Pp]ersistent"):
+            self.run_cmd(self.commands.cmd_edit, id="1", model="gpt-6.2-sol")
+
+    def test_start_keeps_the_explicit_codex_pick_on_the_queue(self):
+        from unittest import mock
+        self.run_cmd(self.commands.cmd_add, title="Astra")
+        with mock.patch.object(self.commands, "queue_reason", return_value="waiting"), \
+                mock.patch.object(self.commands, "ensure_scheduler"):
+            queued = self.run_cmd(self.commands.cmd_start, id="1", agent="codex", model=self.model, effort="persistent")
+        self.assertIn(self.override, queued["queue"]["argv"])
+        self.run_cmd(self.commands.cmd_edit, id="1", model="clawrouter/gpt-6.3-astra")
+        self.assertIn(self.override, self.argv(1))
+        self.assertIn("clawrouter/gpt-6.3-astra", self.with_task(1, lambda s, t: t["queue"]["argv"]))
+
+    def test_custom_start_cannot_silently_ignore_persistent(self):
+        from unittest import mock
+        self.run_cmd(self.commands.cmd_add, title="Astra", agent="codex", model=self.model)
+        with mock.patch.object(self.commands, "queue_reason", return_value="waiting"), \
+                mock.patch.object(self.commands, "ensure_scheduler"), self.assertRaisesRegex(self.Fail, "--argv"):
+            self.run_cmd(self.commands.cmd_start, id="1", effort="persistent", argv='["claude"]')
+
+    def test_edit_cannot_overwrite_a_queued_custom_command_with_persistent(self):
+        from unittest import mock
+        self.run_cmd(self.commands.cmd_add, title="Astra", agent="codex", model=self.model)
+        with mock.patch.object(self.commands, "queue_reason", return_value="waiting"), \
+                mock.patch.object(self.commands, "ensure_scheduler"):
+            queued = self.run_cmd(self.commands.cmd_start, id="1", argv='["claude"]')
+        self.assertTrue(queued["queue"]["custom"])
+        with self.assertRaisesRegex(self.Fail, "--argv"):
+            self.run_cmd(self.commands.cmd_edit, id="1", set=["effort=persistent"])
+        task = self.with_task(1, lambda s, t: t)
+        self.assertNotIn("effort", task)
+        self.assertEqual(task["queue"]["argv"], ["claude"])
+
+    def test_scheduled_picks_are_checked_after_merging_all_settings(self):
+        from shepherdr_task import automations
+        self.run_cmd(self.commands.cmd_add, title="Astra")
+        args = self.argparse.Namespace(prompt=None, prompt_file=None, every=None, on=None, match=None,
+                                       agent=None, here=False, worktree=False, space=None, parent=None,
+                                       set=["effort=persistent", "agent=codex", "model=" + self.model])
+        schedule = {"on": ["ready"], "space": "sp1"}
+        def save(s, t):
+            automations.set_auto_fields(s, schedule, args)
+        self.with_task(1, save)
+        self.assertEqual(schedule["set"]["effort"], "persistent")
+        args.set = ["model=gpt-6.2-sol"]
+        with self.assertRaisesRegex(self.Fail, "Persistent"):
+            self.with_task(1, save)
+
+    def test_default_reports_profile_without_pinning_it(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CODEX_HOME": self.tmp}):
+            with open(os.path.join(self.tmp, "clawrouter-personal.config.toml"), "w") as f:
+                f.write('model_reasoning_effort = "persistent"\n[other]\nmodel_reasoning_effort = "low"\n')
+            self.run_cmd(self.commands.cmd_add, title="Inherit", agent="codex", model=self.model,
+                         flags=self.profile, effort="default")
+            self.assertNotIn(self.override, self.argv(1))
+            view = self.run_cmd(self.commands.cmd_show, id="1")
+            self.assertEqual(view["effort"], "persistent")
+            line = next(x for x in view["settings"] if x["label"] == "Agent")
+            self.assertEqual(line["value"]["effort"], "persistent")
+            self.assertIn("effort persistent", line["text"])
+            self.assertNotIn("effort", self.with_task(1, lambda s, t: t))
+            self.run_cmd(self.commands.cmd_edit, id="1", effort="high")
+            self.assertEqual(self.settings.argv_model(self.argv(1)), (self.model, "high"))
+            self.run_cmd(self.commands.cmd_edit, id="1", set=["effort=default"])
+            self.assertEqual(self.settings.argv_model(self.argv(1)), (self.model, "persistent"))
+            with open(os.path.join(self.tmp, "config.toml"), "w") as f:
+                f.write('[profiles.legacy]\nmodel_reasoning_effort = "medium"\n')
+            self.assertEqual(self.settings.argv_model(["codex", "-p", "legacy"]), (None, "medium"))
+            self.assertEqual(self.settings.argv_model(["codex", "--profile=missing"]), (None, None))
+            self.assertEqual(self.settings.argv_model(["claude", self.profile]), (None, None))
+            with mock.patch("builtins.open", side_effect=AssertionError("profile path escaped")):
+                self.assertEqual(self.settings.argv_model(["codex", "--profile=../outside"]), (None, None))
+
+    def test_launch_labels_the_effective_effort_and_keeps_it_for_analytics(self):
+        from unittest import mock
+        from shepherdr_task import analytics, launch
+        with open(os.path.join(self.tmp, "clawrouter-personal.config.toml"), "w") as f:
+            f.write('model_reasoning_effort = "persistent"\n')
+        self.run_cmd(self.commands.cmd_add, title="Inherit", agent="codex", model=self.model, flags=self.profile)
+        argv = self.argv(1)
+        task = self.with_task(1, lambda s, t: t)
+        store = types.SimpleNamespace(key=lambda t: "demo#1", dirty=False)
+        ran = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '{"address":"t9"}', ""))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": self.tmp}), \
+                mock.patch.multiple(launch, run=ran, track=lambda *a: None, folder_for=lambda *a: self.folder,
+                                    codex_too_old=lambda: None, coordinator_tab=lambda a: None, agent_name=lambda *a: "demo",
+                                    own_argv=lambda a, *_: a, mcp_wrap=lambda a, *_: a, guard_argv=lambda a: a):
+            launch.launch(store, task, argv, "sp1")
+        self.assertIn("shepherdr.effort=persistent", ran.call_args[0][0])
+        self.assertNotIn("effort", task)
+        with open(os.path.join(self.tmp, "clawrouter-personal.config.toml"), "w") as f:
+            f.write('model_reasoning_effort = "high"\n')
+        before = analytics.snapshot([task])
+        for state, event in (("running", "task.started"), ("ready", "task.ready"), ("done", "task.done")):
+            task["state"] = state
+            name, data = analytics.changes(before, [task])[0]
+            self.assertEqual((name, data["agent"], data["model"], data["effort"]), (event, "codex", self.model, "persistent"))
+            self.assertNotIn("profile", json.dumps(data))
+            before = analytics.snapshot([task])

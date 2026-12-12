@@ -34,6 +34,18 @@ const tasks = [
   { on: "vm", taskFolder: "/srv/api" }, { on: "box", taskFolder: "/home/u/dev/blog" },
 ];
 
+test("worker and reviewer Settings accept Persistent only for Codex Astra 6.3", () => {
+  withFile({}, (path) => {
+    const astra = { ...codex, model: "clawrouter/gpt-6.3-astra-200k", effort: "persistent" };
+    for (const key of ["agents.Tasks", "agents.Reviews"]) {
+      setConfig("all", key, astra);
+      for (const other of [{ agent: "claude" }, { agent: "pi" }, { model: "gpt-6.2-astra" }, { model: "" }])
+        expect(() => setConfig("all", key, { ...astra, ...other })).toThrow("Persistent effort requires Codex");
+    }
+    expect(JSON.parse(readFileSync(path, "utf8")).everywhere).toMatchObject({ worker: astra, reviewer: astra });
+  });
+});
+
 test("the repos: where tasks work or a space sits, per machine, a subfolder on its repo, most tasks first", () => {
   const r = reposOf(spaces, tasks, "box");
   expect(r.map((x) => [x.key, x.spaces, x.tasks])).toEqual([

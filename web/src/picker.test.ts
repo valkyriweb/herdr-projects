@@ -3,6 +3,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Catalog } from '@shared/types.ts'
 import { AgentLine, choiceList, pickerRows, PickSummary, samePick, type Pick } from './picker.tsx'
+import { menuFor, parseDefaults } from '@core/agents.js'
+import { catalogOf } from '../../service/next.ts'
 
 // SHEP-333: the agent picker's rows are all one kind: a label, what is picked and a chevron, each opening its own list.
 // Effort and Speed used to be segmented switches beside them.
@@ -31,6 +33,18 @@ const cat: Catalog = {
 }
 
 const pick: Pick = { agent: 'claude', model: 'big', effort: 'medium', fast: false, perm: 'bypass' }
+
+test('the live catalog offers Persistent on Astra only and the task summary names it', () => {
+  const catalog = catalogOf('here', ['claude', 'codex'].map((kind) => ({ kind, ...menuFor(kind, parseDefaults(kind, '')) })), {})
+  const chosen = { agent: 'codex', model: 'clawrouter/gpt-6.3-astra-200k' }
+  const list = (p: Pick) => choiceList('effort', p, catalog).items
+  const persistent = list(chosen).find((x) => x.id === 'persistent')!
+  expect(persistent.on).toBe(false)
+  expect(persistent.label).toBe('Persistent')
+  expect(renderToStaticMarkup(createElement(PickSummary, { pick: persistent.pick, cat: catalog }))).toContain('> · Persistent</span>')
+  for (const other of [{ agent: 'claude', model: 'opus' }, { agent: 'codex', model: 'unknown' }, { agent: 'codex', model: 'gpt-6.2-astra' }])
+    expect(list(other).map((x) => x.id)).not.toContain('persistent')
+})
 
 test('Update appears only when the effective choice differs', () => {
   const now = { ...pick, perm: null }

@@ -18,6 +18,8 @@ const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // read 2026-11-27). Shepherdr no longer asks Codex's App Server for its list: OpenAI says App Server sign-in was never
 // meant for commercial or hosted services. Codex itself decides what the account can use (its own /model).
 const CODEX_EFFORTS = ["low", "medium", "high", "xhigh"];
+// Codex's Astra 6.3 catalog (2026-12-12). Keep the existing first model and the agent-wide effort list unchanged.
+const ASTRA_EFFORTS = [...CODEX_EFFORTS, "max", "ultra", "persistent"];
 const CODEX_MODELS = [
   { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: [...CODEX_EFFORTS, "max", "ultra"], fast: true, ultrafast: true },
   { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", efforts: [...CODEX_EFFORTS, "max", "ultra"], fast: true, ultrafast: true },
@@ -26,7 +28,16 @@ const CODEX_MODELS = [
   { id: "gpt-6-astra", label: "GPT-6 Astra", efforts: CODEX_EFFORTS, fast: true, ultrafast: true },
   { id: "gpt-6-sol", label: "GPT-6 Sol", efforts: CODEX_EFFORTS, fast: true },
   { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: [...CODEX_EFFORTS, "max"], fast: true },
+  { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", efforts: ASTRA_EFFORTS, fast: true },
+  { id: "gpt-6.3-astra-200k", label: "GPT-6.3 Astra 200k", efforts: ASTRA_EFFORTS, fast: true },
+  { id: "clawrouter/gpt-6.3-astra", label: "GPT-6.3 Astra · ClawRouter", efforts: ASTRA_EFFORTS, fast: true },
+  { id: "clawrouter/gpt-6.3-astra-200k", label: "GPT-6.3 Astra 200k · ClawRouter", efforts: ASTRA_EFFORTS, fast: true },
 ];
+
+export function checkEffort(pick) {
+  if (pick?.effort === "persistent" && !(pick.agent === "codex" && CODEX_MODELS.some((m) => m.id === pick.model && m.efforts.includes("persistent"))))
+    throw new Error("Persistent effort requires Codex with GPT-6.3 Astra or GPT-6.3 Astra 200k.");
+}
 // Permission modes as each CLI has them (Claude: --permission-mode, or
 // --dangerously-skip-permissions for full access; Codex: its sandbox and approvals, and Approve for me: its own
 // automatic review answers what it would ask, #1464).
@@ -215,15 +226,18 @@ export function menuFor(agent, dflt, current = null) {
     }
     return { name: NAMES.claude, perms: PERMS.claude, models };
   }
-  const all = (dflt?.models ?? []).map((m) => ({ id: m.id, name: m.label, efforts: m.efforts?.length ? m.efforts : ["low", "medium", "high", "xhigh"],
-    defaultEffort: m.defaultEffort ?? dflt?.effort ?? null, fast: m.fast, ...(m.ultrafast ? { ultrafast: true } : {}) }));
-  if (current && !all.some((m) => m.id === current)) all.unshift({ id: current, name: current, efforts: ["low", "medium", "high", "xhigh"], defaultEffort: dflt?.effort ?? null, fast: false });
+  // An explicit profile can run persistently. Never promote that to the picker's fallback on a model change.
+  const fallback = dflt?.effort === "persistent" ? null : dflt?.effort ?? null;
+  const all = (dflt?.models ?? []).map((m) => ({ id: m.id, name: m.label, efforts: m.efforts?.length ? m.efforts : CODEX_EFFORTS,
+    defaultEffort: m.defaultEffort ?? fallback, fast: m.fast, ...(m.ultrafast ? { ultrafast: true } : {}) }));
+  if (current && !all.some((m) => m.id === current)) all.unshift({ ...typedModel(agent, current), defaultEffort: fallback, typed: false });
   return { name: NAMES.codex, perms: PERMS.codex, models: all };
 }
 
 // The levels a model typed by id gets: its agent's usual ones.
 export function typedModel(agent, id) {
-  return { id, name: agent === "claude" ? modelName(id) : id, efforts: agent === "claude" ? CLAUDE_EFFORTS : ["low", "medium", "high", "xhigh"], defaultEffort: null, fast: false, typed: true };
+  const codex = agent === "codex" && CODEX_MODELS.find((m) => m.id === id);
+  return { id, name: agent === "claude" ? modelName(id) : id, efforts: agent === "claude" ? CLAUDE_EFFORTS : codex?.efforts ?? CODEX_EFFORTS, defaultEffort: null, fast: false, typed: true };
 }
 
 // The person's picks in the model menus (the window's and the web's alike), in PICKS_FILE under the
@@ -411,6 +425,7 @@ function stripSession(kind, argv) {
 // How to start the chosen agent: { argv, resume } (resume: argv already continues the session).
 // `session`: the old conversation's id when it can be resumed (same agent only).
 export function argvFor(pick, old) {
+  checkEffort(pick);
   const same = pick.agent === old.agent;
   // #1219: a mode in the other CLI's words (a switch carries the old agent's) is said in this one's: Claude's full access
   // is Codex's full access, never its sandbox
@@ -509,7 +524,8 @@ export function liveAgent(kind, t, meta, dflt) {
   meta = meta ?? {};
   if (t?.created_ms && meta.at && meta.at < t.created_ms) meta = { used: meta.used, window: meta.window };
   const argv = argvOf(t);
-  const c = current(kind, argv, meta, dflt ?? {});
+  const effort = t?.labels?.["shepherdr.effort"];
+  const c = current(kind, argv, meta, effort ? { ...dflt, effort } : dflt ?? {});
   const row = rowFor(kind, c), label = menuFor(kind, {}).models.find((m) => m.id === row)?.name ?? c.label ?? modelName(c.model);
   // the window's model button (mods/chat pickParts): model, level, Fast
   const words = [c.label ?? modelName(c.model), levelName(c.effort), speedName(c.fast)].filter(Boolean).join(" · ") || NAMES[kind] || "Agent";

@@ -409,6 +409,9 @@ def cmd_show(args):
         if t["state"] == "queued":
             v["reason"] = queue_reason(s, t)
         v["settings"] = task_settings(s, t)
+        worker = next(line["value"] for line in v["settings"] if line["label"] == "Agent")
+        if worker.get("effort"):
+            v.setdefault("effort", worker["effort"])
         on, rounds = review_limits(s, t)
         if on:
             v["review_rounds"] = {"used": rounds_used(t), "of": rounds, "added": int(t.get("review_rounds_added") or 0)}
@@ -534,6 +537,9 @@ def other_worktree(s, folder):
     return top if top and top != os.path.realpath(s.loc["folder"]) else None
 
 
+CUSTOM_PERSISTENT = "A custom --argv replaces the chosen effort. Start Persistent with --agent codex and --model instead."
+
+
 def cmd_start(args):
     with open_store(args) as s:
         t = s.find(args.id)
@@ -566,6 +572,12 @@ def cmd_start(args):
             t["pick_at"] = now()
             if q.get("argv") and not q.get("custom"):
                 q.pop("argv")
+        if t.get("effort") == "persistent":
+            if args.argv or (q.get("custom") and not args.agent):
+                raise Fail(CUSTOM_PERSISTENT)
+            if args.agent:
+                # A queued task must keep its CLI when edited or started again.
+                set_task(t, "agent", args.agent)
         argv = agent_argv(None, args.argv) if args.argv else worker_argv(s, t, space, args.agent) if args.agent else \
             (q.get("argv") or worker_argv(s, t, space))
         if not args.argv and not q.get("custom"):
@@ -1515,6 +1527,8 @@ def cmd_edit(args):
             # The next agent started for it runs on the new choice (start_again), a queued one too.
             t["pick_at"] = now()
             q = t.get("queue") or {}
+            if q.get("custom") and t.get("effort") == "persistent":
+                raise Fail(CUSTOM_PERSISTENT)
             if q.get("argv") and not q.get("custom"):
                 q["argv"] = worker_argv(s, t, q.get("space"))
         restacked = set_base(s, t, args.base, args=args)

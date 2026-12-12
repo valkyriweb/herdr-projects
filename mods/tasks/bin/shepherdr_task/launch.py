@@ -15,7 +15,7 @@ import sys
 import time
 
 from .base import ASK_HOME, ENTRY, Fail, git, hc_json, HOME, now, run, SHARE, WORKTREES
-from .settings import agent_key, ASSISTANT_TEMPLATES, cli_env, CLAUDE_PROFILE, REVIEW_TOOLS, codex_too_old, codex_update_words, bare, BRANCH_PATTERN, branch_pattern_problem, keep_review, notes, notes_part, review_limits, settings_block, settings_for, TEMPLATES
+from .settings import agent_key, argv_model, EFFORTS, ASSISTANT_TEMPLATES, cli_env, CLAUDE_PROFILE, REVIEW_TOOLS, codex_too_old, codex_update_words, bare, BRANCH_PATTERN, branch_pattern_problem, keep_review, notes, notes_part, review_limits, settings_block, settings_for, TEMPLATES
 from .templates import instructions
 from .agents import detail, LINE_MAX, live_agents, ROW_MAX, SUMMARY_MAX
 from .github import finish, local_task_base, remote_github, remote_head, remote_of, task_remote
@@ -247,8 +247,9 @@ def tool_name(word, path):
 # ending its reviewer run escalated. Only a read-only reviewer as the brief's Reviewer line gives it,
 # and only its own helpers (<task>-review, -helper) to wait on, read or end.
 REVIEWERS = {"codex": (["codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "never"],
-                       {"--disable": re.compile(r"hooks"), "-m": re.compile(r"[\w.:-]+"),
-                        "-c": re.compile(r'model_reasoning_effort="?\w+"?')}),
+                       {"--disable": re.compile(r"hooks"), "-m": re.compile(r"[\w.:-]+|clawrouter/gpt-6\.3-astra(?:-200k)?"),
+                        "--profile=": re.compile(r"clawrouter-personal"),
+                        "-c": re.compile(r'model_reasoning_effort="?\w+"?|service_tier="(?:default|fast|ultrafast)"')}),
              "claude": (["claude", "--permission-mode", "dontAsk", "--tools=" + REVIEW_TOOLS, "--strict-mcp-config"],
                         {"--model": re.compile(r"[\w.:\[\]-]+"), "--effort": re.compile(r"\w+"),
                          # #1458: its templates folder, one word (a brief from before it has none)
@@ -1148,6 +1149,10 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
         cmd = setup_argv(s, task, setup, cmd)
     labels = ["--label", f"shepherdr.task={key}", "--label", f"shepherdr.task.space={bare(space)}",
               "--label", f"shepherdr.agent={agent_key(argv)}"]
+    # Capture what this run used, including a named profile, without turning it into a task override.
+    model, effort = argv_model(argv)
+    if effort in EFFORTS:
+        labels += ["--label", f"shepherdr.effort={effort}"]
     ctab = coordinator_tab(parent)
     if ctab:
         labels += ["--label", f"shepherdr.coordinator={ctab}"]
@@ -1168,6 +1173,10 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
     if r.returncode != 0 or not out.get("address"):
         raise Fail((r.stderr or r.stdout).strip() or "hc run failed")
     a = {"address": out["address"], "agent": agent_key(argv), "argv": argv, "at": now()}
+    if model:
+        a["model"] = model
+    if effort in EFFORTS:
+        a["effort"] = effort
     if parent:
         a["parent"] = parent
     s.dirty = True

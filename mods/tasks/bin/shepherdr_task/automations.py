@@ -15,7 +15,7 @@ import time
 from . import analytics, rename
 from .base import ENTRY, Fail, git, guard, hc_json, layout, now, plugin_off, STORE, WHERE
 from .when import parse_at
-from .settings import bare, check_automatic_agent, set_task, settings_for, SET_KEYS, worker_argv, worktrees_on
+from .settings import bare, check_automatic_agent, check_task_efforts, set_task, settings_for, SET_KEYS, worker_argv, worktrees_on
 from .agents import agent_running, live_agents, starting, status_of, task_status
 from .sessions import session_of
 from .launch import default_space
@@ -436,6 +436,11 @@ def set_auto_fields(s, a, args, adding=False):
         a["set"] = sets
         if not sets:
             a.pop("set")
+    if a.get("set") and (args.agent or args.space or getattr(args, "set", None)):
+        pick = {"agent": a.get("agent")}
+        for key, value in a["set"].items():
+            set_task(pick, key, value)
+        check_task_efforts(s, pick, a.get("space"))
     if not a.get("every") and not a.get("on"):
         raise Fail("Say when it runs: --when \"weekdays 9:00\" or \"when a task is merged\" (or --every and/or --on ready,merged). " + HOW)
     if a.get("from") and not a.get("on"):
