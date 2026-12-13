@@ -192,11 +192,18 @@ def tier_args(agent, fast):
     return []
 
 
+def check_effort(agent, model, effort):
+    if effort == "persistent" and (agent != "codex" or effort not in K.levels(agent, model)):
+        raise Fail("Persistent effort requires Codex with gpt-6.3-astra or gpt-6.3-astra-200k. "
+                   "Choose that model or reset the effort to default.")
+
+
 def argv_for(pick):
     """How to start an agent from a role's settings {agent, model, effort, fast, perm} (or its own
     argv), as the chat's agent picker builds it (mods/chat/agent.js argvFor). None: no setting."""
     if not pick:
         return None
+    check_effort(pick.get("agent"), pick.get("model"), pick.get("effort"))
     extra = [str(x) for x in pick.get("flags") or []]
     if pick.get("argv"):
         a = [str(x) for x in pick["argv"]]
@@ -364,9 +371,13 @@ def reviewer_picks(s, t, space=None):
     else:
         several = several_reviewers(listed)
     picks = [dict(rv) if a == rv.get("agent") else {"agent": a} for a in several] if several else [rv]
+    for key in ("model", "effort"):
+        if t.get(f"reviewer_{key}"):
+            picks[0][key] = t[f"reviewer_{key}"]
     for p in picks:
         if p.get("agent"):
             require_task_cli(p["agent"], "Reviewer")
+        check_effort(p.get("agent"), p.get("model"), p.get("effort"))
     return picks
 
 
@@ -384,17 +395,59 @@ def worker_argv(s, task, space=None, agent=None):
     return argv_for(pick)
 
 
+def profile_effort(name):
+    """Only the named Codex profile's effort, for display. Never copy it into launch flags."""
+    if not name or not re.fullmatch(r"[\w-][\w.-]*", name):
+        return None
+    root = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+    for filename in (f"{name}.config.toml", "config.toml"):
+        try:
+            with open(os.path.join(root, filename), encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            return None
+        try:
+            import tomllib
+        except ImportError:
+            # Python 3.8–3.10 have no TOML reader. Recognize only a simple quoted setting in its own table.
+            inside = filename != "config.toml"
+            for line in text.splitlines():
+                if line.lstrip().startswith("["):
+                    inside = filename == "config.toml" and bool(re.fullmatch(
+                        rf"""\s*\[profiles\.(["']?){re.escape(name)}\1\]\s*(?:#.*)?""", line))
+                match = re.fullmatch(r"""\s*model_reasoning_effort\s*=\s*(["'])(\w+)\1\s*(?:#.*)?""", line)
+                if inside and match and match[2] in EFFORTS:
+                    return match[2]
+            return None
+        try:
+            data = tomllib.loads(text)
+            if filename == "config.toml":
+                data = data.get("profiles", {}).get(name, {})
+            value = data.get("model_reasoning_effort")
+            return value if isinstance(value, str) and value in EFFORTS else None
+        except (ValueError, AttributeError):
+            return None
+
+
 def argv_model(argv):
-    """(model, effort) an agent's argv asks for, as argv_for writes them; None where it doesn't."""
-    model = effort = None
-    for i, a in enumerate(argv[:-1]):
-        nxt = argv[i + 1]
+    """The model and effort in the launch command. Explicit effort wins over a Codex profile."""
+    model = effort = profile = None
+    for i, arg in enumerate(argv):
+        a, eq, value = arg.partition("=")
+        if not eq:
+            value = argv[i + 1] if i + 1 < len(argv) else ""
         if a in ("--model", "-m"):
-            model = nxt
+            model = value
         elif a == "--effort":
-            effort = nxt
-        elif a in ("-c", "--config") and nxt.startswith("model_reasoning_effort="):
-            effort = nxt.split("=", 1)[1].strip("\"'")
+            effort = value
+        elif a in ("--profile", "-p"):
+            profile = value
+        elif a in ("-c", "--config") and value.startswith("model_reasoning_effort="):
+            effort = value.split("=", 1)[1].strip("\"'")
+    if not effort and profile and agent_key(argv) == "codex":
+        effort = profile_effort(profile)
     return model, effort
 
 
@@ -466,7 +519,7 @@ SPEED_VALUES = {"regular": "regular", "standard": "regular", "normal": "regular"
 PERM_VALUES = {"default": "manual", "ask": "manual", "accept edits": "acceptEdits", "accept-edits": "acceptEdits", "bypass": "bypassPermissions",
                "full access": "full", "read only": "read-only", "readonly": "read-only",
                "approve for me": "approve", "approve-for-me": "approve"}
-EFFORTS = {"none", "minimal", "lowest", "low", "medium", "high", "xhigh", "max", "ultra"}
+EFFORTS = {"none", "minimal", "lowest", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 ONOFF = {"on": "on", "yes": "on", "true": "on", "1": "on", "off": "off", "no": "off", "false": "off", "0": "off"}
 
 
@@ -537,8 +590,10 @@ def set_task(t, key, value, agent=None):
         if field in ("agent", "reviewer"):
             require_task_cli(low, field.title())
             v = low
-        if field in ("effort", "reviewer_effort") and low not in EFFORTS:
-            raise Fail(f"{field.replace('_', ' ')} is one of {', '.join(sorted(EFFORTS))} (or default).")
+        if field in ("effort", "reviewer_effort"):
+            if low not in EFFORTS:
+                raise Fail(f"{field.replace('_', ' ')} is one of {', '.join(sorted(EFFORTS))} (or default).")
+            v = low
         sets.pop(field, None)
         t[field] = v
     if not sets:
@@ -575,6 +630,18 @@ def set_opts(t, args, s=None, space=None):
             raise Fail(f"--set takes key=value, not {pair!r}.")
         k, v = pair.split("=", 1)
         set_task(t, k, v, cli() if SET_KEYS.get(k.strip().lower()) == "flags" else None)
+    if s:
+        check_task_efforts(s, t, space or t.get("space"))
+
+
+def check_task_efforts(s, t, space):
+    """A later --set can change the agent or model. Validate the final picks, including Settings."""
+    cfg = settings_for(s, space)
+    if (t.get("effort") or (cfg["worker"] or {}).get("effort")) == "persistent":
+        pick = worker_pick(s, t, space)
+        check_effort(pick.get("agent"), pick.get("model"), pick.get("effort"))
+    if (t.get("reviewer_effort") or (cfg["reviewer"] or {}).get("effort")) == "persistent":
+        reviewer_picks(s, t, space)
 
 
 def by_layer(s, space, section, key, value, default):
@@ -713,10 +780,13 @@ def codex_login_now():
     return False, "" if re.search(r"^\s*not logged in\b", out, re.I | re.M) else "Sign-in status could not be confirmed."
 
 
-def reviewer_command(who, model=None, effort=None, folder=None, fast=None):
+def reviewer_command(who, model=None, effort=None, folder=None, fast=None, profile=None):
     """The worker's read-only reviewer. Codex keeps its own project trust and runs without user hooks."""
+    check_effort(who, model, effort)
     if who == "codex":
         a = ["codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "never", "--disable", "hooks"]
+        if effort == "persistent" and profile:
+            a.append(profile)
         a += ["-m", model] if model else []
         a += ["-c", f'model_reasoning_effort="{effort}"'] if effort else []
         if fast is not None:
@@ -774,16 +844,18 @@ def task_settings(s, t, space=None, argv=None, live=False):
     here = t.get("mode") != "worktree"
     add("Review", "off" if not on else "on", on, rev_by)
     # What it runs on: the given argv, else its last agent's, else what it would start with.
-    argv = argv or (t["agents"][-1].get("argv") if t.get("agents") else None) or worker_argv(s, t, space)
+    last = t["agents"][-1] if t.get("agents") and not argv else {}
+    argv = argv or last.get("argv") or worker_argv(s, t, space)
     agent = agent_key(argv)
     if on:
         picks = reviewer_picks(s, t, space)
         rv = picks[0]
         rv_by = "task" if any(t.get(f) for f in ("reviewer", "reviewers", "reviewer_model", "reviewer_effort", "reviewer_speed")) else \
             by_layer(s, space, "reviewer", None, bool(cfg.get("reviewer")), False)
-        for f in ("model", "effort"):
-            if t.get(f"reviewer_{f}"):
-                rv[f] = t[f"reviewer_{f}"]
+        # Only pass the selected profile, never the worker's other flags or permissions.
+        own_flags = t.get("flags") if isinstance(t.get("flags"), dict) else {}
+        codex_flags = own_flags.get("codex", k.get("codex_flags") or [])
+        profile = next((x for x in codex_flags if isinstance(x, str) and x.startswith("--profile=")), None)
         if t.get("reviewer_speed") in SPEEDS:
             rv["fast"] = SPEEDS[t["reviewer_speed"]]
         other = {"claude": "codex", "codex": "claude"}.get(agent)
@@ -819,7 +891,7 @@ def task_settings(s, t, space=None, argv=None, live=False):
         folder = t.get("worktree") or getattr(s, "loc", {}).get("folder")
         if speed:
             text += f", {SPEED_NAMES[speed]}"
-        cmd = reviewer_command(who, rv.get("model"), rv.get("effort"), folder, rv.get("fast"))
+        cmd = reviewer_command(who, rv.get("model"), rv.get("effort"), folder, rv.get("fast"), profile)
         if cmd:
             text += f"; start it as `{cmd}`"
         add("Reviewer", text, {"agent": who, "model": rv.get("model"), "effort": rv.get("effort"), "command": cmd,
@@ -843,7 +915,7 @@ def task_settings(s, t, space=None, argv=None, live=False):
                 first["notice"] = " ".join(filter(None, [first.get("notice"), f"{CLI_NAMES.get(a, a)} can't review because it {why}."]))
                 continue
             sp = next((k for k, v in SPEEDS.items() if v == more.get("fast")), None)
-            c = reviewer_command(a, more.get("model"), more.get("effort"), folder, more.get("fast"))
+            c = reviewer_command(a, more.get("model"), more.get("effort"), folder, more.get("fast"), profile)
             words = a + (f", model {more['model']}" if more.get("model") else "") + (f", effort {more['effort']}" if more.get("effort") else "") + \
                 (f", {SPEED_NAMES[sp]}" if sp else "") + f"; start it as `{c}`" + \
                 "; it reviews in parallel with the Reviewer above, each round: a round passes only when every reviewer finds nothing at or above Must fix"
@@ -870,6 +942,7 @@ def task_settings(s, t, space=None, argv=None, live=False):
     add("Proof", PROOF_WORDS["on" if proof else "off"], proof,
         "task" if "proof" in sets else by_layer(s, space, "tasks", "proof", proof, True))
     model, effort = argv_model(argv)
+    effort = last.get("effort") or effort
     speed = argv_speed(agent, argv)
     # The launch command always spells out Standard. Say it in the brief when it was chosen in the task or Settings.
     named_speed = speed and (speed != "regular" or t.get("speed") in SPEEDS or (cfg.get("worker") or {}).get("fast") is False)

@@ -345,7 +345,8 @@ def changes(before, tasks, space_of=None, now_ms=None):
     for i, t in after.items():
         was, now = before.get(i), _snap(t)
         base = {"task": t.get("ref") or (str(i) if i is not None else None), "space": t.get("space"), "mode": t.get("mode")}
-        who = {"agent": t.get("agent"), "model": t.get("model"), "effort": t.get("effort")}
+        run = (t.get("agents") or [{}])[-1]
+        who = {field: run.get(field, t.get(field)) for field in ("agent", "model", "effort")}
         if was is None:
             out.append(("task.added", {**base, "auto": bool(t.get("automation"))}))
             was = {"state": None, "stopped_by": None, "stopped_at": None, "attention": False, "reviews": 0, "merge_failed": False}

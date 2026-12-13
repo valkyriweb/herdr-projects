@@ -227,13 +227,13 @@ def main():
     def task_opts(c):
         c.add_argument("--agent", help="the CLI its agent runs (claude, codex, ...; default: Settings' Workers)")
         c.add_argument("--model", help="its agent's model, an id or alias (default: Settings'; \"default\": the CLI's own)")
-        c.add_argument("--effort", help="its agent's effort: low, medium, high, xhigh, max... (default: Settings')")
+        c.add_argument("--effort", help="its agent's effort, including persistent for Codex GPT-6.3 Astra only (default uses Settings)")
         pick_opts(c)
         c.add_argument("--flags", help="extra flags for its agent's CLI, as you'd type them, e.g. --flags=\"--advisor opus\": only real Claude Code or "
                                        "Codex flags, none Shepherdr sets itself (default: its space's Settings › Tasks; \"none\": none; \"default\": the space's again)")
         c.add_argument("--reviewer", help="the CLI its agent's review uses, or several at once in parallel: claude,codex (default: Settings' Reviewer, else the other CLI)")
         c.add_argument("--reviewer-model", help="the reviewer's model")
-        c.add_argument("--reviewer-effort", help="the reviewer's effort")
+        c.add_argument("--reviewer-effort", help="the reviewer's effort (persistent only for Codex GPT-6.3 Astra)")
         c.add_argument("--reviewer-speed", help="the reviewer's service tier: standard, fast or ultrafast, where supported")
         c.add_argument("--set", action="append", metavar="KEY=VALUE",
                        help="one task's setting, a line of its brief's Settings block: review=on|off, review.rounds=1..10, "
@@ -289,7 +289,7 @@ def main():
     c.add_argument("--parent", help="a coordinator's terminal: the agent's hc parent (default: the space's coordinator)")
     c.add_argument("--now", action="store_true", help="skip the queue (a scheduled task: start it now)")
     c.add_argument("--model", help="its agent's model for this start and after (as edit --model)")
-    c.add_argument("--effort", help="its agent's effort (as edit --effort)")
+    c.add_argument("--effort", help="its agent's effort (persistent only for Codex GPT-6.3 Astra, default uses Settings)")
     pick_opts(c)
     c.add_argument("--branch", help="its branch's exact name (as add --branch), before its worktree is made")
     c.add_argument("--pr", help="take a pull request already open, by its number (#1155): its review, checks and Accept go there "

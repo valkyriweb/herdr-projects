@@ -10,6 +10,7 @@ import { everythingOf, sameFolder } from "../core/spaces.js";
 import { readSettings, repoLayer, REPO_SECTIONS, writeSettings } from "./settings.ts";
 import { repoKey, repoOf } from "../core/host.js";
 import * as SC from "../core/settings.js";
+import { checkEffort } from "../core/agents.js";
 
 /** the plugins: Tasks, Artifacts, Search and Alerts are always on; the rest each have a switch */
 /** offByDefault: off until switched on in Settings › Plugins (kept in everywhere.plugins_on) */
@@ -227,6 +228,7 @@ export function setConfig(place: string, key: string, value: unknown, scope?: { 
   const m = /^agents\.(Chats|Tasks|Reviews)$/.exec(key);
   if (m) {
     const p = value === null ? null : pickOf(value);
+    checkEffort(p);
     if (value !== null && (!p || !/^[\w.-]{1,40}$/.test(p.agent) || [p.model, p.effort, p.perm].some((x) => x != null && !/^[\w.\[\]:/ -]{1,80}$/.test(String(x))))) throw new Error("Not an agent.");
     const role = ROLE[m[1] as keyof typeof ROLE];
     // the reviewers' list (reviewBoth) stays when the pick changes
@@ -263,7 +265,8 @@ export function catalogOf(machine: string, choices: any[], installed: Record<str
   const agents: CatalogAgent[] = choices.map((c) => {
     // a model's own service tiers
     const speeds = (m: any) => ["regular", ...(m.fast ? ["fast"] : []), ...(m.ultrafast ? ["ultrafast"] : [])];
-    const efforts = [...new Set<string>((c.models ?? []).flatMap((m: any) => m.efforts ?? []))];
+    // Unknown and typed models fall back to this list. Persistent belongs only to the specific Astra rows.
+    const efforts = [...new Set<string>((c.models ?? []).flatMap((m: any) => m.efforts ?? []))].filter((e) => e !== "persistent");
     return {
       id: c.kind, name: c.name, installed: installed[c.kind] !== false,
       ...(installed[c.kind] === false ? { why: "Not installed" } : {}),
@@ -475,6 +478,7 @@ export function scheduleOf(id: string): { machine: string | null; folder: string
 /** The agent settings each run copies into its task, using the same keys as auto edit --set. */
 export function scheduleAgentArgs(value: any): string[] {
   if (!["claude", "codex"].includes(value?.agent) || [value.model, value.effort, value.perm].some((x) => x != null && (typeof x !== "string" || !/^[\w.\[\]:/-]{1,80}$/.test(x)))) throw new Error("Pick a valid agent, model, effort and permissions.");
+  checkEffort(value);
   const speed = value.fast === "ultrafast" && value.agent === "codex" ? "ultrafast" : value.fast === true ? "fast" : "regular";
   return Object.entries({ agent: value.agent, model: value.model ?? "", effort: value.effort ?? "", speed, permission: value.perm ?? "" })
     .flatMap(([key, v]) => ["--set", `${key}=${v}`]);

@@ -75,10 +75,37 @@ test("only published Claude and Codex models get faster tiers, and nothing asks 
   const dflt = parseDefaults("codex", "");
   expect(dflt.model).toBeNull();
   const menu = menuFor("codex", dflt);
-  expect(menu.models.map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"]);
+  expect(menu.models.map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+    "gpt-6.3-astra", "gpt-6.3-astra-200k", "clawrouter/gpt-6.3-astra", "clawrouter/gpt-6.3-astra-200k"]);
   expect(menu.models.filter((m) => m.ultrafast).map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra"]);
   expect(menu.models.every((m) => m.fast)).toBe(true);
   expect(DEFAULTS).not.toMatch(/app-server|model\/list|models_cache/);
+});
+
+test("Persistent is opt-in on Codex Astra 6.3, survives restart and appears on the running agent", () => {
+  const dflt = parseDefaults("codex", "");
+  const supported = ["gpt-6.3-astra", "gpt-6.3-astra-200k", "clawrouter/gpt-6.3-astra", "clawrouter/gpt-6.3-astra-200k"];
+  const models = menuFor("codex", dflt).models;
+  expect(models.filter((m) => m.efforts.includes("persistent")).map((m) => m.id)).toEqual(supported);
+  expect(models.some((m) => m.defaultEffort === "persistent")).toBe(false);
+  expect(menuFor("claude", {}).models.some((m) => m.efforts.includes("persistent"))).toBe(false);
+  const old = { agent: "codex", argv: ["codex", "--profile=clawrouter-personal"], session: "session" };
+  for (const model of supported) {
+    const pick = { agent: "codex", model };
+    expect(AGall.typedModel("codex", model).efforts).toContain("persistent");
+    expect(argvFor(pick, old).argv.join(" ")).not.toContain("persistent");
+    const { argv } = argvFor({ ...pick, effort: "persistent" }, old);
+    expect(argv).toContain("--profile=clawrouter-personal");
+    expect(argv).toContain('model_reasoning_effort="persistent"');
+    const shown = AGall.liveAgent("codex", { argv }, {}, dflt);
+    expect(shown.effort).toBe("persistent");
+    expect(shown.words).toContain(" · Persistent");
+  }
+  for (const [agent, model] of [["claude", supported[0]], ["pi", supported[0]], ["codex", "gpt-6.2-astra"], ["codex", "other/gpt-6.3-astra"]])
+    expect(() => argvFor({ agent, model, effort: "persistent" }, old)).toThrow("Persistent effort requires Codex");
+  const t = { labels: { "shepherdr.effort": "persistent" }, argv: [...old.argv, "-m", supported[3]] };
+  expect(AGall.liveAgent("codex", t, {}, { ...dflt, effort: "medium" }).effort).toBe("persistent");
+  expect(AGall.liveAgent("codex", t, { effort: "high" }, dflt).effort).toBe("high");
 });
 
 // A terminal's own argv as shepherdr-task runs a worker: nice, sh -c, env and the person's `bash -ic` before the agent.

@@ -11,6 +11,7 @@ import { existsSync, readFileSync, renameSync, statSync, watch, writeFileSync } 
 import { basename, dirname, join } from "node:path";
 import { HOME, settingsFile, where, writableSettings } from "./paths.ts";
 import * as C from "../core/settings.js";
+import { checkEffort } from "../core/agents.js";
 import { SH } from "../core/paths.js";
 import * as M from "../core/machines.js";
 import * as HC from "../core/host.js";
@@ -506,7 +507,9 @@ export class Settings {
       if (word !== null) {
         try { v = JSON.parse(word); } catch { throw new Error("Not an agent."); }
         const ok = (x: unknown) => x == null || (typeof x === "string" && /^[\w.\[\]-]{1,60}$/.test(x));
-        if (!["claude", "codex"].includes(v?.agent) || !ok(v.model) || !ok(v.effort)) throw new Error("Pick Claude Code or Codex.");
+        const model = v?.agent === "codex" && typeof v.model === "string" ? v.model.replace(/^clawrouter\//, "") : v?.model;
+        if (!["claude", "codex"].includes(v?.agent) || !ok(model) || !ok(v.effort)) throw new Error("Pick Claude Code or Codex.");
+        checkEffort(v);
         // its permission mode, as the window's Permissions pick (one of the CLI's modes; none: the CLI's own default)
         const PERM: Record<string, string[]> = { claude: ["manual", "auto", "acceptEdits", "plan", "bypassPermissions"], codex: ["read-only", "auto", "approve", "full"] };
         if (v.perm != null && !PERM[v.agent].includes(v.perm)) throw new Error("Not one of its permission modes.");

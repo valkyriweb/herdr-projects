@@ -42,6 +42,14 @@ function compat(section = "working", worker: string | null = "t9") {
 }
 const term = { state: "live", labels: { "shepherdr.task": "shop#3" }, status: { state: "working" } };
 
+test("a finished task's card keeps the effort from its last run before its chat opens", () => {
+  const c = compat("done", null);
+  c.rows[0].done_at = Date.now();
+  c.rows[0].lastLog = { path: "/log", kind: "codex", model: "clawrouter/gpt-6.3-astra-200k", effort: "persistent" };
+  const snap = c.snapshot({ host: "mini", user: "me", machines: [], spaces: [], sections: [], rows: c.rows });
+  expect(snap.tasks[0].agent.settings).toMatchObject({ kind: "codex", model: c.rows[0].lastLog.model, effort: "persistent" });
+});
+
 test("its agent took the brief in: the first message is the brief, read, with the whole prompt and its Settings", async () => {
   const c = await conv([user("b1", LAUNCH, 0), said("a1", "Starting on the card.", 1)]);
   const chat = compat().chat("SHOP-3/worker", { conv: c, start: 0, machine: null, addr: "t9", kind: "claude" }, term);
