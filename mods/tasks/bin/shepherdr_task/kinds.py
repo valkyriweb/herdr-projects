@@ -8,6 +8,12 @@ import re
 from .base import HOME
 
 _TABLE = None
+RESPONSIVE = {"pi-responsive", "codex-responsive", "rusty-responsive", "tp-responsive"}
+BOUND = RESPONSIVE - {"codex-responsive"}
+
+
+def policy_key(key):
+    return "codex" if key == "codex-responsive" else key
 
 
 def kinds():
@@ -16,6 +22,15 @@ def kinds():
     if _TABLE is None:
         _TABLE = {k: v for k, v in json.loads(pkgutil.get_data(__package__, "kinds.json")).items()
                   if not k.startswith("_")}
+        for key in ("pi", "codex"):
+            alias = key + "-responsive"
+            base = _TABLE[key]
+            _TABLE[alias] = {**base, "name": base["name"] + " (responsive)", "run": [alias, *base["run"][1:]]}
+        for key, name, flags, effort in [("rusty-responsive", "Rusty", ["--no-worktree"], "--effort"),
+                                          ("tp-responsive", "Tropism", ["--mode", "responsive"], "--reasoning")]:
+            _TABLE[key] = {"name": name + " (responsive)", "run": [key, *flags], "model": "--model",
+                           "effort": {"style": "flag", "flag": effort, "levels": ["minimal", "low", "medium", "high", "xhigh", "max"]}}
+        _TABLE["tp-responsive"]["effort"]["levels"].insert(0, "off")
     return _TABLE
 
 

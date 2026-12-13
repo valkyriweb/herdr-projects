@@ -20,6 +20,8 @@ def ensure_scheduler(quiet=False):
     runs the queue and tells Assistants their tasks' news), and always on the machine that serves the web app
     (its home round tells Everything every machine's news: home.main_here): herdr-core runs it (hc run --keep) as
     shepherdr-automations, in Shepherdr's own herdr-core session (base.SESSION) like everything it starts."""
+    if os.path.basename(ENTRY) == "shepherdr-task-responsive":
+        return {"running": False, "started": False, "note": "The installed service owns the scheduler."}
     need = any((d := read_list(p) or {}).get("automations") or any(t.get("state") in ("scheduled", "queued", "running", "ready") for t in d.get("tasks") or [])
                for p in store_files())
     if not need:

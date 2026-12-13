@@ -32,7 +32,7 @@ KEEP = 7 * 86400  # an answer older than this is asked again
 def sandboxed(argv):
     """Whether this agent command runs Codex inside its sandbox (not --dangerously-bypass…)."""
     argv = [str(a) for a in argv or []]
-    if not any(os.path.basename(a) == "codex" for a in argv[:3]):
+    if not any(os.path.basename(a) in ("codex", "codex-responsive") for a in argv[:3]):
         return False
     if "--dangerously-bypass-approvals-and-sandbox" in argv:
         return False
