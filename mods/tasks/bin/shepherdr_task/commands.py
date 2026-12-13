@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import sandbox, stack
+from . import sandbox, stack, kinds as K, responsive
 from .base import Fail, git, guard, now, own_core_check, run, STORE, stop_note, VERSION
 from .settings import (
     agent_argv, agent_key, bare, check_automatic_agent, merge_policy, review_limits, set_opts, set_task, settings_block, settings_for, configured_push_remote,
@@ -464,6 +464,15 @@ def cmd_show(args):
 
 def begin(s, t, argv, space, parent=None):
     """Starts the task's first agent. Returns its record."""
+    kind = K.key_of(argv)
+    previous = last_agent(t)
+    if previous and (kind in K.RESPONSIVE or K.key_of(previous.get("argv")) in K.RESPONSIVE):
+        if not (previous.get("ended") and previous.get("setup_log") and
+                previous["setup_log"] == (t.get("setup_failed") or {}).get("log")):
+            raise Fail("A responsive task has already started. Use resume to continue its original session.")
+    if kind in K.RESPONSIVE:
+        responsive.launcher(kind)
+        t["agent"] = kind
     reviewer_pick(s, t, space)
     t["state"], t["started"] = "running", now()
     # Its brief teaches `reviewed`: ready waits for a review of its final commit (review_refusal).
@@ -502,6 +511,9 @@ def cmd_setup_failed(args):
         pass
     with open_store(args) as s:
         t = s.find(args.id)
+        previous = last_agent(t)
+        if previous and previous.get("launcher_sha256") and previous.get("setup_log") != args.log:
+            return
         t["setup_failed"] = {"code": args.code, "log": args.log, "at": now()}
         # Its agent never started: never "already running" (just_started) when it's started again at once.
         for ag in (t.get("agents") or [])[-1:]:
@@ -576,12 +588,16 @@ def cmd_start(args):
         if not at and t["state"] == "scheduled" and not args.now:
             at = t.get("scheduled_for")
         if at:
+            if K.key_of(argv) in K.RESPONSIVE:
+                raise Fail("Responsive tasks require a manual start. Omit --at and --in.")
             # start --at / --in: it starts by itself then, as this start would now.
             schedule(s, t, at, plan)
             v = view(s, t)
             reason = "scheduled"
         # A queued task started again goes now; other tasks wait their turn unless --now was given.
         elif (reason := None if (t["state"] == "queued" or args.now) else queue_reason(s, t)):
+            if K.key_of(argv) in K.RESPONSIVE:
+                raise Fail(f"Cannot queue a responsive task ({reason}). Start it manually when ready.")
             t["state"], t["queued_at"] = "queued", now()
             t.pop("scheduled_for", None)
             t["queue"] = plan
@@ -1608,13 +1624,15 @@ def cmd_rm(args):
 
 
 def last_agent(t):
-    return t["agents"][-1] if t["agents"] else None
+    return t["agents"][-1] if t.get("agents") else None
 
 
 def start_again(s, t, space, key=None, argv_json=None, message=None, parent=None, nudge=None):
     """Starts an agent for the task: the last agent's own session when it's the same kind of agent
     and the session is known; else a fresh one with a handoff. `message` goes after either; `nudge`
     is a resumed session's first message when no `message` is given (a handoff needs none)."""
+    if K.key_of((last_agent(t) or {}).get("argv")) in K.RESPONSIVE:
+        raise Fail("Use resume to reopen the original responsive session before sending a message.")
     unarchive(s, t)
     if clear_stopped(t):  # a restart: no longer stopped
         s.dirty = True
@@ -1639,6 +1657,24 @@ def restart_argv(s, t, space, key, argv_json):
     if not argv_json:
         require_task_cli(agent_key(argv))
     reviewer_pick(s, t, space)
+    kind = K.key_of(argv)
+    old = K.key_of((prev or {}).get("argv"))
+    if kind in K.RESPONSIVE and not prev:
+        raise Fail("Use start to open a fresh responsive worker.")
+    if prev and (kind in K.RESPONSIVE or old in K.RESPONSIVE):
+        if prev.get("setup_log") and prev["setup_log"] == (t.get("setup_failed") or {}).get("log"):
+            raise Fail("Setup failed before launch. Use start to retry the setup.")
+        if t.get("mode") == "worktree" and not os.path.isdir(t.get("worktree") or ""):
+            raise Fail("The original responsive worktree is missing. Restore it before resuming.")
+        if kind != old or prev.get("agent") != agent_key(argv):
+            raise Fail("A responsive session must keep its original launcher. Start a new task to change profiles.")
+        responsive.launcher(kind, prev)
+        if argv[1:] != prev["argv"][1:]:
+            raise Fail("A responsive session must keep the original model, effort, flags and permission mode.")
+        if kind in K.BOUND:
+            responsive.binding(kind, folder_for(s, t), prev)
+        else:
+            responsive.check_codex(prev, folder_for(s, t))
     return argv
 
 
@@ -1647,6 +1683,8 @@ def _start_again(s, t, space, key, argv_json, message, parent, nudge):
     parent = parent_for(parent or (prev or {}).get("parent"), space)
     argv = restart_argv(s, t, space, key, argv_json)
     same = prev and agent_key(argv) == prev.get("agent")
+    if same and K.key_of(argv) in K.BOUND:
+        return launch(s, t, argv, space, message or nudge, parent=parent, resume=argv), True
     res = resume_argv(argv, prev["session"], folder_for(s, t)) if same and prev.get("session") else None
     if res:
         return launch(s, t, argv, space, message or nudge, parent=parent, resume=res), True
@@ -1674,7 +1712,15 @@ def cmd_resume(args):
             t["state"] = "running"
         gone = [k["address"] for k in live_agents(s.key(t))]  # its agents' terminals, none running an agent
         back_to_work(s, t, "resumed")
-        a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=RESUME_NUDGE)
+        if K.key_of((last_agent(t) or {}).get("argv")) in K.RESPONSIVE:
+            gone = []  # A kept shell may contain a draft. Leave it alone.
+            # An exact reopen must not start a turn or consume held messages.
+            unarchive(s, t)
+            if clear_stopped(t):
+                s.dirty = True
+            a, resumed = _start_again(s, t, space, args.agent, args.argv, None, args.parent, None)
+        else:
+            a, resumed = start_again(s, t, space, args.agent, args.argv, parent=args.parent, message=RESUME_NUDGE)
         # #1022: the old agent's terminal, its plain shell left (with the status it last reported when
         # it died mid-turn), kept counting as the task's agent: it goes, as switch ends the one it replaces.
         for address in gone:
@@ -1706,6 +1752,9 @@ def cmd_switch(args):
         live = [k for k in map(detail, live_agents(s.key(t))) if agent_running(k)]
         refresh_sessions(s, t, live)
         old = live[-1] if live else None
+        previous = last_agent(t)
+        if getattr(args, "agent", None) in K.RESPONSIVE or K.key_of((previous or {}).get("argv")) in K.RESPONSIVE:
+            raise Fail("Responsive workers cannot switch in place. Use resume after the original worker exits.")
         when_idle = getattr(args, "when_idle", False)
         if when_idle and ((old or {}).get("status") or {}).get("state") in ("working", "blocked"):
             raise Fail("Wait for this turn to finish, then update.")

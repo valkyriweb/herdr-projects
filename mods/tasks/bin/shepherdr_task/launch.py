@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from . import kinds as K, responsive
 from .base import ASK_HOME, ENTRY, Fail, git, hc_json, HOME, now, run, SHARE, WORKTREES
 from .settings import agent_key, ASSISTANT_TEMPLATES, cli_env, CLAUDE_PROFILE, REVIEW_TOOLS, codex_too_old, codex_update_words, bare, BRANCH_PATTERN, branch_pattern_problem, keep_review, notes, notes_part, review_limits, settings_block, settings_for, TEMPLATES
 from .templates import instructions
@@ -1119,9 +1120,9 @@ def setup_for(s, task, space, had):
     return cmd
 
 
-def setup_argv(s, task, setup, cmd):
+def setup_argv(s, task, setup, cmd, log=None):
     """cmd run after the setup command, only when it succeeds (SETUP_SH)."""
-    return ["sh", "-c", SETUP_SH, "shepherdr-setup", setup, setup_log(s, task), own_path(), s.ref(task), s.loc["folder"], *cmd]
+    return ["sh", "-c", SETUP_SH, "shepherdr-setup", setup, log or setup_log(s, task), own_path(), s.ref(task), s.loc["folder"], *cmd]
 
 
 def launch(s, task, argv, space, message=None, parent=None, resume=None, role=None, setup=None):
@@ -1132,7 +1133,16 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
     which keeps it under a restarted coordinator) and shepherdr.role=reviewer for a reviewer, kept
     apart from the task's agents. Returns its record."""
     key = s.key(task)
+    kind = K.key_of(argv)
+    managed = None
     cmd = list(resume or argv)
+    if kind in K.RESPONSIVE:
+        path, digest = responsive.launcher(kind, task["agents"][-1] if resume else None)
+        argv = [path, *argv[1:]]
+        cmd[0] = path
+    if kind in K.BOUND:
+        managed, flags = responsive.binding(kind, folder_for(s, task), task["agents"][-1] if resume else None)
+        cmd += flags
     auto_review = agent_key(argv) == "codex" and codex_auto_review(cmd)
     if agent_key(argv) == "codex" and "--no-daemon" in cmd:
         # #1190: an old Codex exits 2 on --no-daemon in a shell nobody watches: say so here instead
@@ -1141,11 +1151,22 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
             raise Fail(codex_update_words(old))
     if not role:
         cmd = own_argv(cmd, folder_for(s, task))
-    cmd = mcp_wrap(cmd, folder_for(s, task))
+    if kind == "codex-responsive":
+        cmd = [cmd[0], *mcp_wrap(["codex", *cmd[1:]], folder_for(s, task))[1:]]
+    else:
+        cmd = mcp_wrap(cmd, folder_for(s, task))
     if message:
-        cmd = cmd + [message]
+        if kind in ("tp-responsive", "rusty-responsive"):
+            cmd += ["--initial-prompt", message]
+        elif kind in K.RESPONSIVE:
+            cmd += ["--", message]
+        else:
+            cmd = cmd + [message]
+    attempt_log = None
     if setup and not role:
-        cmd = setup_argv(s, task, setup, cmd)
+        if kind in K.RESPONSIVE:
+            attempt_log = setup_log(s, task) + "." + secrets.token_hex(12)
+        cmd = setup_argv(s, task, setup, cmd, attempt_log)
     labels = ["--label", f"shepherdr.task={key}", "--label", f"shepherdr.task.space={bare(space)}",
               "--label", f"shepherdr.agent={agent_key(argv)}"]
     ctab = coordinator_tab(parent)
@@ -1159,6 +1180,10 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
     # desktop shepherdr-desktop uses (3.2; HERD-57), for it and its children. guard_argv: nothing it runs can take down
     # the live session it runs in (SHEP-323).
     env = [*browser_env(key, bare(space)), f"SHEPHERDR_TASK_CODEX_AUTO_REVIEW={int(auto_review)}"]
+    if managed:
+        env += ["RESPONSIVE_MANAGED=1"]
+        if kind == "tp-responsive":
+            env += ["TROPISM_HOME=" + managed["root"]]
     r = run(["hc", "run", "--bg", "--json", "--keep", "--cwd", folder_for(s, task), "--name", name,
              *labels, *rel, "--", *low_priority(clean_env(["env", *env, *in_shell(guard_argv(cmd))]), name)])
     try:
@@ -1168,6 +1193,19 @@ def launch(s, task, argv, space, message=None, parent=None, resume=None, role=No
     if r.returncode != 0 or not out.get("address"):
         raise Fail((r.stderr or r.stdout).strip() or "hc run failed")
     a = {"address": out["address"], "agent": agent_key(argv), "argv": argv, "at": now()}
+    if kind in K.RESPONSIVE:
+        a["launcher_sha256"] = digest
+        if attempt_log:
+            a["setup_log"] = attempt_log
+    if managed:
+        a["managed"] = managed
+        if kind != "tp-responsive":
+            a["session"] = managed["id"]
+        elif resume:
+            a["session"] = flags[-1]
+    elif kind == "codex-responsive" and resume:
+        a["session"] = task["agents"][-1]["session"]
+        a["log"] = task["agents"][-1]["log"]
     if parent:
         a["parent"] = parent
     s.dirty = True

@@ -200,8 +200,22 @@ def argv_for(pick):
     extra = [str(x) for x in pick.get("flags") or []]
     if pick.get("argv"):
         a = [str(x) for x in pick["argv"]]
+        if K.key_of(a) in K.RESPONSIVE:
+            raise Fail("Use an explicit responsive agent and model instead of a custom command.")
         return a[:1] + extra + a[1:]
     agent = pick.get("agent")
+    if agent in K.RESPONSIVE:
+        model = pick.get("model")
+        if not isinstance(model, str) or not re.fullmatch(r"[\w.][\w.+-]*(?:/[\w.][\w.+-]*)*", model, re.ASCII):
+            raise Fail(f"Choose an explicit --model for {agent}.")
+        if agent == "tp-responsive" and model.startswith("clawrouter/"):
+            pick = {**pick, "model": model.removeprefix("clawrouter/")}
+        if agent == "pi-responsive" and "/" not in model:
+            raise Fail("Pi needs an explicit provider/model ID.")
+        if pick.get("effort") and pick["effort"] not in K.levels(agent):
+            raise Fail(f"Unsupported effort for {agent}. Choose one of {', '.join(K.levels(agent))}.")
+        if agent in K.BOUND and (pick.get("perm") or pick.get("fast") or extra):
+            raise Fail(f"{agent} does not support permission, speed or extra flag overrides.")
     if agent == "claude":
         # #1222: the extra flags first, each one word (flags.py), so what Shepherdr adds after them ends them
         a = ["claude", *extra]
@@ -216,15 +230,15 @@ def argv_for(pick):
         elif perm:
             a += ["--permission-mode", "default" if perm == "manual" else perm]
         return a
-    if agent == "codex":
-        a = ["codex", "--no-daemon", *extra]
+    if K.policy_key(agent) == "codex":
+        a = [agent, "--no-daemon", *extra]
         if pick.get("model"):
             a += ["-m", pick["model"]]
         if pick.get("effort"):
             a += ["-c", f'model_reasoning_effort="{pick["effort"]}"']
         # always said, so Fast off wins over a service_tier in config.toml (default: the standard tier)
         # Ultrafast: Codex's fastest tier (SHEP-258), on models whose catalog offers it
-        a += tier_args(agent, pick.get("fast"))
+        a += tier_args(K.policy_key(agent), pick.get("fast"))
         perm = PERM_ACROSS["codex"].get(pick.get("perm"), pick.get("perm"))
         if perm == "full":
             a.append("--dangerously-bypass-approvals-and-sandbox")
@@ -237,7 +251,7 @@ def argv_for(pick):
             a += ["-s", "workspace-write", "-a", "on-request"]
         return a
     try:
-        a = K.start_argv(agent, pick if agent in ("pi", "pii") else {})
+        a = K.start_argv(agent, pick if agent in ("pi", "pii") or agent in K.BOUND else {})
     except ValueError as e:
         raise Fail(str(e)) from e
     if a:
@@ -256,6 +270,7 @@ PERM_DEFAULT = {"codex": "auto"}
 def perm_across(perm, agent, dflt=None):
     """A permission mode in `agent`'s words: its match, the same mode when that CLI has it, else its
     default (`dflt`, else Shepherdr's; None: the CLI's own)."""
+    agent = K.policy_key(agent)
     if perm in PERM_ACROSS.get(agent, {}):
         return PERM_ACROSS[agent][perm]
     if perm in PERMS.get(agent, ()):
@@ -296,13 +311,21 @@ def worker_pick(s, task, space=None, agent=None):
     own = {"codex": codex_perm(s, space)} if codex_perm(s, space) else {}
     for key in (task.get("agent"), agent):
         if key and key != pick.get("agent"):
+            inherited = pick.get("perm") or argv_perm(pick.get("argv"))
+            before = K.policy_key(pick.get("agent") or K.key_of(pick.get("argv")))
+            if before == "codex" and key in K.BOUND and not inherited:
+                inherited = own.get("codex", PERM_DEFAULT["codex"])
+            if key in K.BOUND and (inherited not in (None, "", "full", "bypassPermissions") or pick.get("fast")):
+                raise Fail(f"{key} cannot preserve the worker's permission mode. Choose a compatible worker.")
             # #1219: the space's permission goes along, in the new CLI's words (full access stays full)
-            perm = perm_across(pick.get("perm") or argv_perm(pick.get("argv")), key, own)
+            perm = perm_across(inherited, key, own)
             pick = {"agent": key, **({"perm": perm} if perm else {})}
     if not pick.get("agent") and not pick.get("argv"):
         pick["agent"] = "claude"
     # SHEP-565: a Codex with no mode picked starts in Settings' Codex permission, when one is set
-    if pick.get("agent") == "codex" and not pick.get("perm") and own:
+    if pick.get("agent") in K.BOUND and (task.get("perm") or task.get("speed")):
+        raise Fail(f"{pick['agent']} cannot apply this task's permission or speed. Choose a compatible worker.")
+    if K.policy_key(pick.get("agent")) == "codex" and not pick.get("perm") and own:
         pick["perm"] = own["codex"]
     for k in ("model", "effort"):
         if task.get(k):
@@ -316,6 +339,7 @@ def worker_pick(s, task, space=None, agent=None):
             pick["perm"] = perm
     # #1222: its CLI's extra flags, the task's own else its space's (Settings › Tasks), those that still pass
     kind = pick.get("agent") or agent_key(pick.get("argv") or ["claude"])
+    kind = K.policy_key(kind)
     own = (task.get("flags") or {}).get(kind) if isinstance(task.get("flags"), dict) else None
     extra = FLAGS.clean(kind, own if own is not None else settings_for(s, space)["tasks"].get(f"{kind}_flags") or [])
     if extra:
@@ -391,7 +415,7 @@ def argv_model(argv):
         nxt = argv[i + 1]
         if a in ("--model", "-m"):
             model = nxt
-        elif a == "--effort":
+        elif a in ("--effort", "--thinking", "--reasoning"):
             effort = nxt
         elif a in ("-c", "--config") and nxt.startswith("model_reasoning_effort="):
             effort = nxt.split("=", 1)[1].strip("\"'")
@@ -537,8 +561,9 @@ def set_task(t, key, value, agent=None):
         if field in ("agent", "reviewer"):
             require_task_cli(low, field.title())
             v = low
-        if field in ("effort", "reviewer_effort") and low not in EFFORTS:
-            raise Fail(f"{field.replace('_', ' ')} is one of {', '.join(sorted(EFFORTS))} (or default).")
+        levels = EFFORTS | {"off"} if field == "effort" else EFFORTS
+        if field in ("effort", "reviewer_effort") and low not in levels:
+            raise Fail(f"{field.replace('_', ' ')} is one of {', '.join(sorted(levels))} (or default).")
         sets.pop(field, None)
         t[field] = v
     if not sets:
@@ -548,6 +573,7 @@ def set_task(t, key, value, agent=None):
 def set_flags(t, agent, value):
     """A task's own extra flags for agent's CLI (#1222), kept per CLI: a task switched to the other CLI gets that one's
     (its own, else its space's). "" or "default": its space's again; "none": none, whatever its space says."""
+    agent = K.policy_key(agent)
     v = (value if isinstance(value, str) else FLAGS.words(value)).strip()
     own = dict(t.get("flags") or {}) if isinstance(t.get("flags"), dict) else {}
     if not v or v.lower() == "default":
@@ -601,7 +627,7 @@ LOGIN = {"claude": "claude auth login", "codex": "codex login"}
 
 
 def check_automatic_agent(argv):
-    if agent_key(argv) not in LOGIN:
+    if K.key_of(argv) not in LOGIN:
         raise Fail("Automatic starts are available for Claude Code and Codex. Start other agents in their own terminal.")
 
 
@@ -989,6 +1015,8 @@ def agent_argv(key, argv_json=None):
         if not isinstance(argv, list) or not argv:
             raise Fail("--argv must be a JSON list")
         argv = [str(x) for x in argv]
+        if K.key_of(argv) in K.RESPONSIVE:
+            raise Fail("Choose a responsive worker with --agent and --model, not custom --argv.")
     else:
         require_task_cli(key)
         argv = list(AGENTS[key])
@@ -999,7 +1027,7 @@ def agent_argv(key, argv_json=None):
 
 
 def agent_key(argv):
-    return K.key_of(argv)
+    return K.policy_key(K.key_of(argv))
 
 
 def bare(i):

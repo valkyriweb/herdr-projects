@@ -98,6 +98,15 @@ def _hold_package(archive):
 if os.path.isfile(os.path.dirname(os.path.realpath(__file__))):
     _hold_package(os.path.dirname(os.path.realpath(__file__)))
 
+# A separately named local zipapp can launch a task without installing a service or migrating data.
+archive = os.path.dirname(os.path.realpath(__file__))
+if os.path.isfile(archive) and os.path.basename(archive) == "shepherdr-task-responsive":
+    os.environ["SHEPHERDR_NO_MIGRATE"] = "1"
+    os.environ.setdefault("HARNESS_RESPONSIVE_BIN", os.path.dirname(archive))
+    from shepherdr_task.launch import OWN
+    if sys.argv[1:2] and sys.argv[1] not in (*OWN, "-h", "--help", "add", "edit", "start", "resume", "_setup-failed", "_track", "_allow"):
+        sys.exit("This companion handles local task selection, launch, resume and worker commands only. Use shepherdr-task for other commands.")
+
 # Shepherdr's data in its own folders: moved there once, before anything reads a path (shepherdr_task/layout.py).
 from shepherdr_task import layout  # noqa: E402
 

@@ -150,13 +150,18 @@ def subagent_rollout(path):
     return isinstance(src, dict) and "subagent" in src
 
 
+def fixed_session(a):
+    """A preassigned managed session or the first observed Codex rollout stays pinned."""
+    return a.get("managed") or (a.get("launcher_sha256") and a.get("session") and a.get("log"))
+
+
 def refresh_sessions(s, task, live):
     """Records each live agent's current session (it changes on /clear)."""
     for k in live:
         k = detail(k)
         pid = (k.get("foreground") or {}).get("pid")
         a = next((a for a in task["agents"] if a["address"] == k["address"]), None)
-        if not pid or not a or not agent_running(k):
+        if not pid or not a or fixed_session(a) or not agent_running(k):
             continue
         sid, log = session_of(pid)
         if sid and (a.get("session"), a.get("log")) != (sid, log):
@@ -244,6 +249,8 @@ def find_log(a, ref, folders, taken=()):
     every day's rollouts), that ran in one of `folders`: another task's reviewer whose prompt names
     this task is not its log (#1433)."""
     import glob
+    if a.get("launcher_sha256"):
+        return None
     kind = "codex" if a.get("agent") == "codex" else "claude"
     if a.get("session"):
         return log_by_session(kind, a["session"])
