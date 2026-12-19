@@ -89,8 +89,8 @@ fn a_program_that_cannot_do_a_role_or_take_what_it_is_given_is_refused_with_the_
     assert_eq!(taken("worker.agent", "agy/gemini-3-pro"), "agy/gemini-3-pro");
     refused("worker.effort", "minimal", r#"agy has no effort "minimal": it takes low, medium, high, xhigh, max"#);
     assert_eq!(taken("worker.effort", "high"), "high");
-    assert_eq!(taken("worker.agent", "cursor/claude-opus-4-8[effort=high]"), "cursor/claude-opus-4-8[effort=high]");
-    refused("worker.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-4-8\[effort=high\]");
+    assert_eq!(taken("worker.agent", "cursor/claude-opus-5-5[effort=high]"), "cursor/claude-opus-5-5[effort=high]");
+    refused("worker.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-5-5\[effort=high\]");
     // herdr's integration name, and the executable's, name the program too.
     assert_eq!(taken("reviewer.agent", "antigravity-cli/gemini-3-pro"), "agy/gemini-3-pro");
     assert_eq!(taken("reviewer.fallback", "cursor-agent, Qwen"), r#"["cursor","qwen"]"#);

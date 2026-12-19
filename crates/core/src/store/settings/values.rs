@@ -88,7 +88,7 @@ fn tokens_meant(w: &str) -> String {
 // ---- an agent: a program, and the model that travels with it ------------------------------------------------------------
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentName { pub kind: String, pub model: String }
-/// "codex/gpt-5.5" -> codex and gpt-5.5; "none" -> no kind.
+/// "codex/gpt-6.2-sol" -> codex and gpt-6.2-sol; "none" -> no kind.
 pub fn agent_of(value: &str) -> AgentName {
     if value.is_empty() || value == NONE { return AgentName::default(); }
     match value.split_once('/') { Some((k, m)) => AgentName { kind: k.into(), model: m.into() }, None => AgentName { kind: value.into(), model: String::new() } }
@@ -121,7 +121,7 @@ fn check_agent(e: &Entry, v: &Value) -> Res<Value> {
         return refuse(format!("{}: no agent program \"{}\". It must be {}{}.{}", e.name, n.kind, KIND_NAMES.join(", "), if e.none { " or none" } else { "" }, hint(&k, &KIND_NAMES)));
     };
     if w.contains('/') {
-        // A model with its parameters in brackets (cursor: `claude-opus-4-8[effort=high]`), or its provider after an @.
+        // A model with its parameters in brackets (cursor: `claude-opus-5-5[effort=high]`), or its provider after an @.
         let ok = n.model.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false) && n.model.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@[]-=,".contains(c));
         if !ok { return refuse(format!("{}: \"{}\" is not a model name.", e.name, n.model)); }
     }
