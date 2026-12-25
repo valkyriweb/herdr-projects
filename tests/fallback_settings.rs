@@ -36,8 +36,8 @@ fn a_real_setting_set_and_unset_in_every_place_refused_values_never_the_repos_fi
     let f = lookup("worker.fallback", &Scope::task(&task(&id)), &sw::store::settings::places::yours()).unwrap();
     assert_eq!((f.value, f.from.as_str()), (json!("none"), "built in"));
     // you -> your entry for the repo -> the task: the nearest answer wins, and each can be taken away again
-    assert_eq!(ok(&["set", "worker.fallback", "codex,", "claude/claude-opus-5-5"]), "worker.fallback: codex, claude/claude-opus-5-5  (you)\n");
-    assert_eq!(setting("worker.fallback", Some(&task(&id))), json!(["codex", "claude/claude-opus-5-5"]));
+    assert_eq!(ok(&["set", "worker.fallback", "codex,", "claude/claude-opus-5-6"]), "worker.fallback: codex, claude/claude-opus-5-6  (you)\n");
+    assert_eq!(setting("worker.fallback", Some(&task(&id))), json!(["codex", "claude/claude-opus-5-6"]));
     assert_eq!(ok(&["set", "worker.fallback", "pi", "--repo", "proj"]), "worker.fallback for proj: pi  (your entry for proj)\n");
     assert_eq!(setting("worker.fallback", Some(&task(&id))), json!(["pi"]));
     assert_eq!(ok(&["set", "worker.fallback", "none", "--task", &id]), format!("worker.fallback for {id}: none  (this task)\n"));
@@ -46,14 +46,14 @@ fn a_real_setting_set_and_unset_in_every_place_refused_values_never_the_repos_fi
     assert!(has(&ok(&["show", &id]), r"\n\* worker\.fallback +none +this task\n"));
     assert_eq!(ok(&["unset", "worker.fallback", "--task", &id]), format!("worker.fallback for {id}: pi  (your entry for proj)\n"));
     assert!(has(&ok(&["show", &id]), r"\n {2}worker\.fallback +pi +your entry for proj\n[\s\S]*\n {2}reviewer\.fallback +none +built in\n"), "{}", ok(&["show", &id]));
-    assert_eq!(ok(&["unset", "worker.fallback", "--repo", "proj"]), "worker.fallback for proj: codex, claude/claude-opus-5-5  (you)\n");
-    assert!(has(&ok(&["show"]), r"\n\* worker\.fallback +codex, claude/claude-opus-5-5 +you\n"));
+    assert_eq!(ok(&["unset", "worker.fallback", "--repo", "proj"]), "worker.fallback for proj: codex, claude/claude-opus-5-6  (you)\n");
+    assert!(has(&ok(&["show"]), r"\n\* worker\.fallback +codex, claude/claude-opus-5-6 +you\n"));
     // a refused value changes nothing and names the nearest right one
     assert!(has(&fails(&["set", "worker.fallback", "codx"]), r#"worker\.fallback: no agent program "codx"\. It must be claude, codex, pi, agy, .*, qwen\. Did you mean codex\?"#), "{}", fails(&["set", "worker.fallback", "codx"]));
     assert!(fails(&["set", "worker.fallback", "codex, none"]).contains("none stands alone"));
     assert!(has(&fails(&["set", "worker.fallbak", "codex"]), r#"Unknown setting "worker\.fallbak"\. Did you mean worker\.fallback\?"#));
     assert!(fails(&["set", "reviewer.fallback", "claude/bad model"]).contains("reviewer.fallback"));
-    assert_eq!((setting("worker.fallback", None), setting("reviewer.fallback", None)), (json!(["codex", "claude/claude-opus-5-5"]), json!("none")));
+    assert_eq!((setting("worker.fallback", None), setting("reviewer.fallback", None)), (json!(["codex", "claude/claude-opus-5-6"]), json!("none")));
     // a list that only names the agent that is on it anyway says that it does nothing
     assert_eq!(ok(&["set", "worker.fallback", "claude", "--task", &id]), format!("worker.fallback for {id}: claude  (this task)\ndoes nothing: claude is the agent already\n"));
     // passed to add and delegate, and held by an automation
@@ -104,7 +104,7 @@ fn the_settings_page_and_the_coordinators_rules_say_it_and_the_words_for_why_an_
         ("The model gpt-9 does not exist or you do not have access to it.", "its model is not available"), ("Something odd.", "it stopped (Something odd)")] { assert_eq!(why_of(error, false, false, "", 0, at), why, "{error}"); }
     assert_eq!(why_of("401 Unauthorized", true, false, "", 0, at), "logged out");
     assert_eq!(why_of("x", false, true, "connection dropped", 5, at), "its connection dropped, still after 5 tries");
-    assert_eq!(handover_line(&json!({ "role": "worker", "from": "claude/claude-sonnet-5-5", "to": "claude/claude-opus-5-5", "why": "out of allowance" })), "claude/claude-opus-5-5 took over from claude/claude-sonnet-5-5: out of allowance");
+    assert_eq!(handover_line(&json!({ "role": "worker", "from": "claude/claude-sonnet-5-6", "to": "claude/claude-opus-5-6", "why": "out of allowance" })), "claude/claude-opus-5-6 took over from claude/claude-sonnet-5-6: out of allowance");
     // the next on the list: never the one that is on it, never one that was on it since you stepped in
     let list: Vec<String> = ["claude", "codex", "pi"].map(String::from).to_vec();
     assert_eq!(next_fallback(&list, "claude", &["codex".to_string()], |_| String::new()), ("pi".to_string(), vec!["claude was on it already".to_string(), "codex was on it already".into()]));

@@ -7,11 +7,11 @@ many agents on subscriptions, that is the usual reason a night's work stops. Two
 - **`reviewer.fallback`**: who reviews instead when the reviewer cannot.
 
 Each is a list of agents, tried in order, written like `worker.agent` with commas between them
-(`codex, claude/claude-opus-5-5`: a model after a slash), or `none`. `none` is built in: without a list nothing changes.
+(`codex, claude/claude-opus-5-6`: a model after a slash), or `none`. `none` is built in: without a list nothing changes.
 **It costs nothing while all goes well**: nobody extra runs until a hand-over.
 
 ```
-herdr-projects set worker.fallback "codex, claude/claude-opus-5-5"   for every task of yours
+herdr-projects set worker.fallback "codex, claude/claude-opus-5-6"   for every task of yours
 herdr-projects set worker.fallback codex --repo my-app               for one repo
 herdr-projects set worker.fallback none --task 12                    not for this one
 herdr-projects delegate 12 --worker.fallback pi --reviewer.fallback claude
@@ -54,7 +54,7 @@ program that cannot go on is ended, and the next one starts where it was. It is 
 
 The new agent:
 
-- runs on the model its entry names (`claude/claude-opus-5-5`), else its program's own;
+- runs on the model its entry names (`claude/claude-opus-5-6`), else its program's own;
 - takes the task's `worker.effort` and `worker.access`, where its program takes them;
 - starts with rounds of its own: what the agent before it used up does not count against it.
 

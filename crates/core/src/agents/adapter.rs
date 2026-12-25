@@ -175,7 +175,7 @@ pub fn find_session_but(kind: &str, cwd: &Path, since: i64, needle: &str, but: &
 }
 pub fn can_find_session(kind: &str) -> bool { kind == "codex" }
 pub fn resume_args(kind: &str, id: &str) -> Vec<String> { super::kinds::kind(kind).map(|a| fill(a.resume, id)).unwrap_or_default() }
-/// pi takes a provider apart from its model (`pi/anthropic/claude-opus-5-5`).
+/// pi takes a provider apart from its model (`pi/anthropic/claude-opus-5-6`).
 pub fn model_args(kind: &str, m: &str) -> Vec<String> {
     match kind {
         "pi" => match m.split_once('/') { Some((p, mm)) => vec!["--provider".into(), p.into(), "--model".into(), mm.into()], None => vec!["--model".into(), m.into()] },

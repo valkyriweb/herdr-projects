@@ -8,7 +8,7 @@
 herdr-projects delegate 12 --attempts.by 3
 
 # a council of claude, codex and pi, with a named judge
-herdr-projects delegate 12 --attempts.by "claude, codex, pi" --attempts.pick reviewer --reviewer.agent claude/claude-opus-5-5
+herdr-projects delegate 12 --attempts.by "claude, codex, pi" --attempts.pick reviewer --reviewer.agent claude/claude-opus-5-6
 
 # two models for every task in one repo
 herdr-projects set attempts.by "claude, codex/gpt-6.1-sol" --repo my-app

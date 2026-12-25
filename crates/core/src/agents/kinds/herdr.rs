@@ -17,8 +17,8 @@ pub static KINDS: &[Kind] = &[
         checked: "flags from copilot --help 1.0.98; started by herdr 0.9.3 on the board's flags (its folder-trust dialog)", ..BASE },
     // Started on a task through its program, cursor-agent (herdr never starts the plain `agent` it also installs).
     Kind { name: "cursor", program: "cursor-agent", aliases: &["cursor-agent"], integration: "cursor", model: &["--model", "{}"],
-        models: Models { list: &["models"], read: Read::Dashed, suffix: &["["], example: "cursor/claude-opus-5-5[effort=high]", ..NO_MODELS },
-        effort_note: "cursor takes its effort in the model's name: cursor/claude-opus-5-5[effort=high]",
+        models: Models { list: &["models"], read: Read::Dashed, suffix: &["["], example: "cursor/claude-opus-5-6[effort=high]", ..NO_MODELS },
+        effort_note: "cursor takes its effort in the model's name: cursor/claude-opus-5-6[effort=high]",
         access_full: &["--yolo"], access_auto: Some((&["--auto-review"], "2026.06.22")), resume: &["--resume", "{}"], rules_file: Some("AGENTS.md"),
         headless: Some(Headless { args: &["-p", "--output-format", "text", "--mode", "ask", "--trust"], model: &["--model", "{}"], system: &[], prompt: ANSWER }),
         login: Some(Login { status: &["status"], how: "cursor-agent login" }), // says "Not logged in", and still exits 0
@@ -61,7 +61,7 @@ pub static KINDS: &[Kind] = &[
         headless: Some(Headless { args: &["-p", "--no-session", "--no-tools", "--no-skills", "--no-rules"], model: &["--model={}"], system: &["--append-system-prompt={}"], prompt: ANSWER }),
         checked: "flags from omp --help 18.11.1; started by herdr 0.9.3 on the board's flags (its first setup)", ..BASE },
     Kind { name: "opencode", integration: "opencode", model: &["-m", "{}"],
-        models: Models { list: &["models"], read: Read::Lines, example: "opencode/anthropic/claude-opus-5-5", ..NO_MODELS }, access_full: &["--auto"], resume: &["--session", "{}"], rules_file: Some("AGENTS.md"),
+        models: Models { list: &["models"], read: Read::Lines, example: "opencode/anthropic/claude-opus-5-6", ..NO_MODELS }, access_full: &["--auto"], resume: &["--session", "{}"], rules_file: Some("AGENTS.md"),
         headless: Some(Headless { args: &["run"], model: &["-m", "{}"], system: &[], prompt: ANSWER }),
         checked: "flags from opencode --help 1.18.34; started by herdr 0.9.3 on the board's flags", ..BASE },
     Kind { name: "qodercli", integration: "qodercli", model: &["-m", "{}"], effort: &["--reasoning-effort", "{}"], access_full: &["--dangerously-skip-permissions"],

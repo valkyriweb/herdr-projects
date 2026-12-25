@@ -46,7 +46,7 @@ fn the_two_settings_nearest_first_delegate_show_an_automation_and_never_from_a_r
     assert_eq!((P::wanted(&task(&id)), from("plan.approve", &task(&id))), (String::new(), "this task".to_string()));
     unset_value("plan.approve", &Scope::task(&task(&id))).unwrap();
     assert_eq!(P::wanted(&task(&id)), "you");
-    assert_eq!(set_value("plan.agent", &json!("Claude/claude-opus-5-5"), &Scope::you()).unwrap().value, json!("claude/claude-opus-5-5"));
+    assert_eq!(set_value("plan.agent", &json!("Claude/claude-opus-5-6"), &Scope::you()).unwrap().value, json!("claude/claude-opus-5-6"));
     assert_eq!(set_value("plan.agent", &json!("NONE"), &Scope::you()).unwrap().value, json!("none"));
     // A refused value changes nothing and names the nearest right one.
     let no = |name: &str, v: &str| set_value(name, &json!(v), &Scope::you()).unwrap_err().msg;
@@ -69,7 +69,7 @@ fn the_two_settings_nearest_first_delegate_show_an_automation_and_never_from_a_r
     assert_eq!(sw::store::automations::automation(a.s("id")).unwrap().at("settings").s("plan.approve"), "you");
     // The Coordinator's standing rules say it in plain words.
     let said = sw::coordinator::rules::rules("board");
-    for want in ["\"show me the plan first\"", "board delegate <id> --plan.approve you", "--plan.agent claude/claude-opus-5-5"] { assert!(said.contains(want), "{want}"); }
+    for want in ["\"show me the plan first\"", "board delegate <id> --plan.approve you", "--plan.agent claude/claude-opus-5-6"] { assert!(said.contains(want), "{want}"); }
 }
 
 #[test]
