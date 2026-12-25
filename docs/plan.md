@@ -5,7 +5,7 @@ has its yes.** A misunderstanding caught in two minutes saves a wrong build caug
 
 ```
 herdr-projects delegate 12 --plan.approve you                                    # show me the plan first
-herdr-projects delegate 12 --plan.approve you --plan.agent claude/claude-opus-5-5 # a strong model plans, the usual one builds
+herdr-projects delegate 12 --plan.approve you --plan.agent claude/claude-opus-5-6 # a strong model plans, the usual one builds
 herdr-projects set plan.approve reviewer --repo my-app                           # in this repo the reviewer checks every plan
 ```
 
@@ -22,7 +22,7 @@ task ─► the plan is written (nothing changes) ─► yes: you, or the review
 | Setting | Values | Means |
 |---|---|---|
 | `plan.approve` | `none` (built in), `you`, `reviewer` | `none`: no plan, the agent builds at once. `you`: the agent writes its plan and the task waits as **plan ready** for your yes. `reviewer`: the reviewer checks the plan against the task's description, and the build goes on by itself when the plan passes |
-| `plan.agent` | `none` (built in), or a program with an optional model after a slash (`claude/claude-opus-5-5`) | who writes the plan. `none`: the working agent. A program: a planner of its own |
+| `plan.agent` | `none` (built in), or a program with an optional model after a slash (`claude/claude-opus-5-6`) | who writes the plan. `none`: the working agent. A program: a planner of its own |
 
 - Both are work [settings](settings.md) like every other: looked up task → your entry for the repo → you → built in; set
   with `set`; taken by `add --delegate` and `delegate` as `--plan.approve you`; held by an [automation](automations.md);

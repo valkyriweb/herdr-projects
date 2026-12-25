@@ -21,7 +21,7 @@ fn lists(v: serde_json::Value) {
     std::fs::write(sw::store::files::data_dir().join("models.json"), serde_json::Value::Object(o).to_string()).unwrap();
 }
 const CODEX: &str = r#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"codex-auto-review","visibility":"hide"}]}"#;
-const PI: &str = "provider   model                      context  max-out  thinking  images\nanthropic  claude-opus-5-5            1M       128K     yes       yes\nfireworks  accounts/fw/models/glm-5p2  1.0M     16.4K    yes       no\n";
+const PI: &str = "provider   model                      context  max-out  thinking  images\nanthropic  claude-opus-5-6            1M       128K     yes       yes\nfireworks  accounts/fw/models/glm-5p2  1.0M     16.4K    yes       no\n";
 
 #[test]
 fn each_program_s_own_list_is_read_in_its_own_format() {
@@ -30,12 +30,12 @@ fn each_program_s_own_list_is_read_in_its_own_format() {
     assert_eq!(c.shown, ["gpt-6.1-sol", "gpt-6-luna"], "a hidden one is taken, not shown");
     // pi: its provider first; without it only where the name cannot be misread as a provider.
     let p = read(Read::Table, PI);
-    assert_eq!(p.taken, ["anthropic/claude-opus-5-5", "claude-opus-5-5", "fireworks/accounts/fw/models/glm-5p2"]);
-    assert_eq!(p.shown, ["anthropic/claude-opus-5-5", "fireworks/accounts/fw/models/glm-5p2"]);
-    let cur = read(Read::Dashed, "Available models\n\nauto - Auto (default)\nclaude-opus-5-5-high - Claude Opus 5.5 1M\n\nTip: use --model <id> - to switch.\n");
-    assert_eq!(cur.taken, ["auto", "claude-opus-5-5-high"]);
-    let oc = read(Read::Lines, "[opencode-exe-dev] a note\nopencode/claude-opus-5-5\nanthropic/claude-opus-5-5\n");
-    assert_eq!(oc.taken, ["opencode/claude-opus-5-5", "anthropic/claude-opus-5-5"]);
+    assert_eq!(p.taken, ["anthropic/claude-opus-5-6", "claude-opus-5-6", "fireworks/accounts/fw/models/glm-5p2"]);
+    assert_eq!(p.shown, ["anthropic/claude-opus-5-6", "fireworks/accounts/fw/models/glm-5p2"]);
+    let cur = read(Read::Dashed, "Available models\n\nauto - Auto (default)\nclaude-opus-5-6-high - Claude Opus 5.6 1M\n\nTip: use --model <id> - to switch.\n");
+    assert_eq!(cur.taken, ["auto", "claude-opus-5-6-high"]);
+    let oc = read(Read::Lines, "[opencode-exe-dev] a note\nopencode/claude-opus-5-6\nanthropic/claude-opus-5-6\n");
+    assert_eq!(oc.taken, ["opencode/claude-opus-5-6", "anthropic/claude-opus-5-6"]);
 }
 
 #[test]
@@ -43,8 +43,8 @@ fn a_model_the_program_does_not_take_is_refused_with_the_ones_it_does() {
     let _w = world();
     lists(json!({
         "codex": { "taken": ["gpt-6.1-sol", "gpt-6-luna", "codex-auto-review"], "shown": ["gpt-6.1-sol", "gpt-6-luna"] },
-        "pi": { "taken": ["anthropic/claude-opus-5-5", "claude-opus-5-5", "fireworks/accounts/fw/models/glm-5p2"], "shown": ["anthropic/claude-opus-5-5", "fireworks/accounts/fw/models/glm-5p2"] },
-        "cursor": { "taken": ["auto", "claude-opus-5-5-high", "claude-opus-5-5-low"], "shown": ["auto", "claude-opus-5-5-high", "claude-opus-5-5-low"] },
+        "pi": { "taken": ["anthropic/claude-opus-5-6", "claude-opus-5-6", "fireworks/accounts/fw/models/glm-5p2"], "shown": ["anthropic/claude-opus-5-6", "fireworks/accounts/fw/models/glm-5p2"] },
+        "cursor": { "taken": ["auto", "claude-opus-5-6-high", "claude-opus-5-6-low"], "shown": ["auto", "claude-opus-5-6-high", "claude-opus-5-6-low"] },
     }));
     // The user's report: a Codex model written the way another program writes it.
     refused("worker.agent", "codex/gpt-5.5", r#"^worker\.agent: codex has no model "gpt-5\.5"\. It takes gpt-6\.1-sol, gpt-6-luna \(from `codex debug models`\)\. Write it after the program: codex/gpt-6\.1-sol\.$"#);
@@ -52,15 +52,15 @@ fn a_model_the_program_does_not_take_is_refused_with_the_ones_it_does() {
     taken("worker.agent", "codex/gpt-6.1-sol");
     taken("worker.agent", "codex/codex-auto-review");
     // pi: its provider first, or a name that cannot be misread; a thinking level after it.
-    taken("reviewer.agent", "pi/anthropic/claude-opus-5-5");
-    taken("reviewer.agent", "pi/claude-opus-5-5:high");
+    taken("reviewer.agent", "pi/anthropic/claude-opus-5-6");
+    taken("reviewer.agent", "pi/claude-opus-5-6:high");
     taken("reviewer.agent", "pi/fireworks/accounts/fw/models/glm-5p2");
     refused("reviewer.agent", "pi/accounts/fw/models/glm-5p2", r"Did you mean fireworks/accounts/fw/models/glm-5p2\?");
-    refused("reviewer.agent", "pi/openai/claude-opus-5-5", r"Did you mean anthropic/claude-opus-5-5\?");
+    refused("reviewer.agent", "pi/openai/claude-opus-5-6", r"Did you mean anthropic/claude-opus-5-6\?");
     // cursor: a listed name, or a model whose variants are listed with its parameters in brackets.
-    taken("worker.agent", "cursor/claude-opus-5-5-high");
-    taken("worker.agent", "cursor/claude-opus-5-5[effort=high]");
-    refused("worker.agent", "cursor/claude-opus-5-5", r"only with its parameters in brackets, as in cursor/claude-opus-5-5\[effort=high\]");
+    taken("worker.agent", "cursor/claude-opus-5-6-high");
+    taken("worker.agent", "cursor/claude-opus-5-6[effort=high]");
+    refused("worker.agent", "cursor/claude-opus-5-6", r"only with its parameters in brackets, as in cursor/claude-opus-5-6\[effort=high\]");
     refused("worker.agent", "cursor/gpt-9[effort=high]", r#"cursor has no model "gpt-9\[effort=high\]""#);
     // Every setting that names an agent, and a choice for one Coordinator only.
     refused("worker.fallback", "claude, codex/gpt-5.5", r"^worker\.fallback: codex has no model");
@@ -68,7 +68,7 @@ fn a_model_the_program_does_not_take_is_refused_with_the_ones_it_does() {
     refused("watcher.agent", "codex/o3", r"^watcher\.agent: codex has no model");
     assert!(sw::coordinator::who::pick_of("codex/gpt-5.5", "").unwrap_err().msg.contains("codex has no model \"gpt-5.5\""));
     // A refused value changed nothing.
-    assert_eq!(setting_text("worker.agent", None), "cursor/claude-opus-5-5[effort=high]");
+    assert_eq!(setting_text("worker.agent", None), "cursor/claude-opus-5-6[effort=high]");
     // Only a value being set is checked: one written in the file by hand is read as it is (reading never waits for
     // a program's list), and a start that fails on it says so.
     std::fs::write(sw::store::files::config_dir().join("config.json"), json!({ "worker.agent": "codex/gpt-5.5" }).to_string()).unwrap();
@@ -78,18 +78,18 @@ fn a_model_the_program_does_not_take_is_refused_with_the_ones_it_does() {
 #[test]
 fn claude_s_names_follow_its_own_rule_and_a_program_without_a_list_is_not_checked() {
     let _w = world();
-    for m in ["opus", "sonnet", "haiku", "fable", "opusplan", "default", "opus[1m]", "claude-opus-5-5", "claude-opus-5-5[1m]", "claude-sonnet-5-5"] { taken("worker.agent", &format!("claude/{m}")); }
-    refused("worker.agent", "claude/gpt-5", r#"^worker\.agent: claude has no model "gpt-5"\. It takes .*opus.*claude-opus-5-5.*, and \d+ more: `herdr-projects models claude` lists them all \(its short names, each the newest of its kind, and its full names\)\."#);
+    for m in ["opus", "sonnet", "haiku", "fable", "opusplan", "default", "opus[1m]", "claude-opus-5-6", "claude-opus-5-6[1m]", "claude-sonnet-5-6"] { taken("worker.agent", &format!("claude/{m}")); }
+    refused("worker.agent", "claude/gpt-5", r#"^worker\.agent: claude has no model "gpt-5"\. It takes .*opus.*claude-opus-5-6.*, and \d+ more: `herdr-projects models claude` lists them all \(its short names, each the newest of its kind, and its full names\)\."#);
     // Invented and mistyped names (the review of HP-16): refused, with the nearest real one.
-    refused("worker.agent", "claude/claude-opus-this-model-does-not-exist", r#"claude has no model "claude-opus-this-model-does-not-exist"\. It takes .*claude-opus-5-5, .*Write it after the program: claude/sonnet\.$"#);
+    refused("worker.agent", "claude/claude-opus-this-model-does-not-exist", r#"claude has no model "claude-opus-this-model-does-not-exist"\. It takes .*claude-opus-5-6, .*Write it after the program: claude/sonnet\.$"#);
     refused("worker.agent", "claude/typo-claude-anything", r"claude has no model");
-    refused("worker.agent", "claude/claude-opsu-5-5", r"Did you mean claude-opus-5-5\?");
-    refused("worker.agent", "claude/claude-opus-5-5[2m]", r"claude has no model");
+    refused("worker.agent", "claude/claude-opsu-5-5", r"Did you mean claude-opus-5-6\?");
+    refused("worker.agent", "claude/claude-opus-5-6[2m]", r"claude has no model");
     refused("coordinator.agent", "claude/claude-", r"claude has no model");
     // Pointed at a provider of its own (a gateway, a cloud), its names are that provider's: not checked.
     for env in ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"] {
         unsafe { std::env::set_var(env, "1") };
-        let r = set_value("worker.agent", &json!("claude/us.anthropic.claude-opus-5-5-v1:0"), &Scope::you());
+        let r = set_value("worker.agent", &json!("claude/us.anthropic.claude-opus-5-6-v1:0"), &Scope::you());
         unsafe { std::env::remove_var(env) };
         assert!(r.is_ok(), "{env}: {:?}", r.err().map(|e| e.msg));
     }
@@ -115,7 +115,7 @@ fn the_models_command_names_what_each_program_takes_as_a_setting_writes_it() {
     let (_, all) = models_command("").unwrap();
     assert!(has(&all, r"(?m)^codex +codex/gpt-6\.1-sol, codex/gpt-6-luna$"), "{all}");
     assert!(has(&all, r"(?m)^claude +\d+ names, such as claude/default, claude/fable, claude/opus, claude/sonnet: herdr-projects models claude lists them all$"), "{all}");
-    assert!(models_command("claude").unwrap().1.contains("\nclaude/claude-opus-5-5\n"));
+    assert!(models_command("claude").unwrap().1.contains("\nclaude/claude-opus-5-6\n"));
     assert!(has(&all, r"(?m)^droid +droid takes no model when the board starts it"), "{all}");
     assert!(has(&all, r"(?m)^agy +any name agy takes \(not checked"), "{all}");
     assert!(models_command("codx").unwrap_err().msg.contains("Did you mean codex?"));

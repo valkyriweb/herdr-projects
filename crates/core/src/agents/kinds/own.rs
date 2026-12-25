@@ -10,9 +10,9 @@ pub static KINDS: &[Kind] = &[
         access_auto: Some((&["--permission-mode", "auto"], "2.1.111")),
         tokens: true, rules_file: Some("CLAUDE.md"), reads_turn: true, plan_mode: true, model: &["--model", "{}"],
         // Claude Code has no command that lists its models: its short names (each the newest of its kind) and the
-        // full names Claude Code 2.1.301 knows. `[1m]` after one asks for the long context. On a cloud or a gateway
+        // full names Claude Code 2.1.358 knows. `[1m]` after one asks for the long context. On a cloud or a gateway
         // of its own (models/listed.rs `own_provider`) its names are that provider's, and not checked.
-        models: Models { aliases: &["default", "fable", "opus", "sonnet", "haiku", "opusplan"], known: CLAUDE_MODELS, suffix: &["[1m]"], example: "claude/claude-opus-5-5", ..NO_MODELS },
+        models: Models { aliases: &["default", "fable", "opus", "sonnet", "haiku", "opusplan"], known: CLAUDE_MODELS, suffix: &["[1m]"], example: "claude/claude-opus-5-6", ..NO_MODELS },
         effort: &["--effort", "{}"], resume: &["--resume", "{}"], session: &["--session-id", "{}"], standing: &["--append-system-prompt-file", "{}"], integration: "claude",
         login: Some(Login { status: &["auth", "status"], how: "claude auth login" }),
         checked: "everything the board does, on 2.1.296 to 2.1.300", ..BASE },
@@ -31,12 +31,12 @@ pub static KINDS: &[Kind] = &[
     Kind { name: "pi", min_version: "1.1.0", efforts: &["off", "minimal", "low", "medium", "high", "xhigh", "max"], access_ask: None,
         tokens: true, rules_file: Some("AGENTS.md"), reads_turn: true, model: &["--model", "{}"], effort: &["--thinking", "{}"],
         // pi/<provider>/<model>; `:high` after it is a thinking level of its own.
-        models: Models { list: &["--list-models"], read: Read::Table, suffix: &[":"], example: "pi/anthropic/claude-opus-5-5", ..NO_MODELS },
+        models: Models { list: &["--list-models"], read: Read::Table, suffix: &[":"], example: "pi/anthropic/claude-opus-5-6", ..NO_MODELS },
         resume: &["--session-id", "{}"], session: &["--session-id", "{}"], standing: &["--append-system-prompt", "{}"], integration: "pi",
         checked: "everything the board does, on 1.1.0", ..BASE },
 ];
 /// Claude Code's full model names, newest first; a new one is one more entry.
 const CLAUDE_MODELS: &[&str] = &[
-    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-1", "claude-opus-4-1-20250805",
+    "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-4-1", "claude-opus-4-1-20250805",
     "claude-opus-4-0", "claude-opus-4-20250514", "claude-sonnet-4-0", "claude-sonnet-4-20250514",
 ];

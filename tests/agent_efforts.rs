@@ -72,7 +72,7 @@ fn a_level_the_program_does_not_take_is_refused_with_the_ones_it_does() {
     taken("reviewer.agent", "claude");
     refused("reviewer.effort", "ultra", r#"claude has no effort "ultra": it takes low, medium, high, xhigh, max, as `claude --help` lists them"#);
     taken("reviewer.agent", "cursor");
-    refused("reviewer.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-5-5\[effort=high\]: leave it at default\.");
+    refused("reviewer.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-5-6\[effort=high\]: leave it at default\.");
     taken("reviewer.agent", "opencode");
     refused("reviewer.effort", "high", r"opencode takes no effort level when the board starts it");
     // The Coordinator for one use: its effort is checked against the model it is given.

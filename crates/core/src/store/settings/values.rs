@@ -121,7 +121,7 @@ fn check_agent(e: &Entry, v: &Value) -> Res<Value> {
         return refuse(format!("{}: no agent program \"{}\". It must be {}{}.{}", e.name, n.kind, KIND_NAMES.join(", "), if e.none { " or none" } else { "" }, hint(&k, &KIND_NAMES)));
     };
     if w.contains('/') {
-        // A model with its parameters in brackets (cursor: `claude-opus-5-5[effort=high]`), or its provider after an @.
+        // A model with its parameters in brackets (cursor: `claude-opus-5-6[effort=high]`), or its provider after an @.
         let ok = n.model.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false) && n.model.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@[]-=,".contains(c));
         if !ok { return refuse(format!("{}: \"{}\" is not a model name.", e.name, n.model)); }
     }
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(check("limit.tokens", &json!("2000k"), "").unwrap(), json!("2m"));
         assert_eq!(check("limit.time", &json!("none"), "").unwrap(), json!("none"));
         assert!(check("limit.time", &json!("2 hours"), "").unwrap_err().msg.contains("Did you mean 2h?"));
-        assert_eq!(check("worker.fallback", &json!("codex, claude/claude-opus-5-5"), "").unwrap(), json!(["codex", "claude/claude-opus-5-5"]));
+        assert_eq!(check("worker.fallback", &json!("codex, claude/claude-opus-5-6"), "").unwrap(), json!(["codex", "claude/claude-opus-5-6"]));
         assert_eq!(check("attempts.by", &json!("claude, codex"), "").unwrap(), json!("claude, codex"));
         assert!(check("revew.rounds", &json!(1), "").unwrap_err().msg.contains("review.rounds"));
         assert_eq!(tokens_say(1_500_000.0), "1.5m");

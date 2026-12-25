@@ -19,7 +19,7 @@ the Watcher (`watcher.`), and the lists that name agents (`worker.fallback`, `re
 herdr-projects set worker.agent codex/gpt-6.1-sol          you, for every task
 herdr-projects set worker.effort high
 herdr-projects set reviewer.agent claude/opus --repo my-app  one repo
-herdr-projects delegate 12 --worker.agent pi/anthropic/claude-opus-5-5 --worker.effort medium   one task
+herdr-projects delegate 12 --worker.agent pi/anthropic/claude-opus-5-6 --worker.effort medium   one task
 herdr-projects set worker.fallback "codex, claude/sonnet"
 herdr-projects coordinator new --agent claude/sonnet --effort low   the next Coordinator only
 ```
@@ -36,11 +36,11 @@ each program names its models its own way:
 
 | Program | Written as | Its names |
 |---|---|---|
-| `claude` | `claude/opus`, `claude/claude-opus-5-5`, `claude/claude-opus-5-5[1m]` | a short name (`default`, `fable`, `opus`, `sonnet`, `haiku`, `opusplan`: each the newest of its kind) or one of its full names (`herdr-projects models claude`) |
+| `claude` | `claude/opus`, `claude/claude-opus-5-6`, `claude/claude-opus-5-6[1m]` | a short name (`default`, `fable`, `opus`, `sonnet`, `haiku`, `opusplan`: each the newest of its kind) or one of its full names (`herdr-projects models claude`) |
 | `codex` | `codex/gpt-6.1-sol` | what Codex lists for the account it is signed in with (its app-server's `model/list`; `codex debug models` when that cannot be asked) |
-| `pi` | `pi/anthropic/claude-opus-5-5` (its provider first), `pi/anthropic/claude-opus-5-5:high` | what `pi --list-models` lists |
-| `cursor` | `cursor/claude-opus-5-5-high`, `cursor/claude-opus-5-5[effort=high]` | what `cursor-agent models` lists; a listed model's name without its last part takes parameters in brackets |
-| `opencode` | `opencode/anthropic/claude-opus-5-5` (its provider first) | what `opencode models` lists |
+| `pi` | `pi/anthropic/claude-opus-5-6` (its provider first), `pi/anthropic/claude-opus-5-6:high` | what `pi --list-models` lists |
+| `cursor` | `cursor/claude-opus-5-6-high`, `cursor/claude-opus-5-6[effort=high]` | what `cursor-agent models` lists; a listed model's name without its last part takes parameters in brackets |
+| `opencode` | `opencode/anthropic/claude-opus-5-6` (its provider first) | what `opencode models` lists |
 | `droid`, `mastracode` | no model | chosen in the program's own settings |
 | the others | `agy/gemini-3-pro` | not checked: the names the program's own help gives |
 
@@ -116,7 +116,7 @@ that at the end of the turn and never leaves the task in the agent with only its
   ```
 
 - A program that takes no effort at start takes only `default`.
-- Cursor takes its effort in the model's name (`cursor/claude-opus-5-5[effort=high]`). pi also takes one after its model
+- Cursor takes its effort in the model's name (`cursor/claude-opus-5-6[effort=high]`). pi also takes one after its model
   (`:high`).
 - An effort set for one program, and kept when you choose another (program or model), is left out at start if the new
   one does not have it. A start goes by the levels the program said last: it never waits to ask.

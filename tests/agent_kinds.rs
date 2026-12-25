@@ -26,7 +26,7 @@ fn every_program_herdr_has_an_integration_for_is_in_the_table_and_starts_on_its_
     // Model, effort and full access, each in the program's own words.
     assert_eq!(args("agy", opts("gemini-3-pro", "high")), ["--dangerously-skip-permissions", "--model", "gemini-3-pro", "--effort", "high"]);
     assert_eq!(args("copilot", opts("gpt-5.5", "xhigh")), ["--yolo", "--model", "gpt-5.5", "--reasoning-effort", "xhigh"]);
-    assert_eq!(args("omp", opts("anthropic/claude-opus-5-5", "low")), ["--auto-approve", "--model=anthropic/claude-opus-5-5", "--thinking=low"]);
+    assert_eq!(args("omp", opts("anthropic/claude-opus-5-6", "low")), ["--auto-approve", "--model=anthropic/claude-opus-5-6", "--thinking=low"]);
     assert_eq!(args("devin", opts("opus", "")), ["--permission-mode", "dangerous", "--model", "opus"]);
     assert_eq!(args("droid", opts("", "")), ["--auto", "high"]);
     // An effort the program does not take is never passed on (the setting refuses it: below).
@@ -89,8 +89,8 @@ fn a_program_that_cannot_do_a_role_or_take_what_it_is_given_is_refused_with_the_
     assert_eq!(taken("worker.agent", "agy/gemini-3-pro"), "agy/gemini-3-pro");
     refused("worker.effort", "minimal", r#"agy has no effort "minimal": it takes low, medium, high, xhigh, max"#);
     assert_eq!(taken("worker.effort", "high"), "high");
-    assert_eq!(taken("worker.agent", "cursor/claude-opus-5-5[effort=high]"), "cursor/claude-opus-5-5[effort=high]");
-    refused("worker.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-5-5\[effort=high\]");
+    assert_eq!(taken("worker.agent", "cursor/claude-opus-5-6[effort=high]"), "cursor/claude-opus-5-6[effort=high]");
+    refused("worker.effort", "high", r"cursor takes its effort in the model's name: cursor/claude-opus-5-6\[effort=high\]");
     // herdr's integration name, and the executable's, name the program too.
     assert_eq!(taken("reviewer.agent", "antigravity-cli/gemini-3-pro"), "agy/gemini-3-pro");
     assert_eq!(taken("reviewer.fallback", "cursor-agent, Qwen"), r#"["cursor","qwen"]"#);

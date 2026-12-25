@@ -21,7 +21,7 @@ fn cut<'a>(a: &Kind, m: &'a str) -> Option<(&'a str, &'static str)> {
 fn in_list(names: &Names, a: &Kind, m: &str) -> bool {
     if names.taken.iter().any(|x| x == m) { return true; }
     match cut(a, m) {
-        // A name with parameters is that of a model whose variants its list holds: claude-opus-5-5 for claude-opus-5-5-high.
+        // A name with parameters is that of a model whose variants its list holds: claude-opus-5-6 for claude-opus-5-6-high.
         Some((base, "[")) if !a.models.list.is_empty() => names.taken.iter().any(|x| x == base || x.strip_prefix(base).map(|r| r.starts_with('-')).unwrap_or(false)),
         Some((base, _)) => names.taken.iter().any(|x| x == base),
         None => false,
@@ -71,7 +71,7 @@ pub fn why_not(k: &str, m: &str) -> Option<String> {
     if in_list(&names, a, m) { return None; }
     if !a.models.list.is_empty() { if let Listing::Names(n) = listed(k, true) { names = n; } } // asked again: the program may have a new one
     if in_list(&names, a, m) { return None; }
-    // Listed only as its variants (claude-opus-5-5-high): with parameters in brackets, the name alone is taken.
+    // Listed only as its variants (claude-opus-5-6-high): with parameters in brackets, the name alone is taken.
     if a.models.suffix.contains(&"[") && in_list(&names, a, &format!("{m}[")) {
         return Some(format!("{k} takes \"{m}\" only with its parameters in brackets, as in {k}/{m}[effort=high], or as one of its listed variants ({}).", nearest(m, &names.taken, 3).join(", ")));
     }
